@@ -1320,7 +1320,7 @@ jobs:
           E2E_ORG_SLUG: "test-org"
           E2E_TENANT_SLUG: "default"
           E2E_ADMIN_EMAIL: "admin@axiam.dev"
-          E2E_ADMIN_PASSWORD: "Test@Admin123!"
+          E2E_ADMIN_PASSWORD: "E2e-Bootstrap-Pass-7f3k9q"
           AXIAM_URL: "http://localhost:8090"
           SURREAL_URL: "http://localhost:8000"
 
@@ -1411,7 +1411,7 @@ jobs:
           E2E_ORG_SLUG: "test-org"
           E2E_TENANT_SLUG: "default"
           E2E_ADMIN_EMAIL: "admin@axiam.dev"
-          E2E_ADMIN_PASSWORD: "Test@Admin123!"
+          E2E_ADMIN_PASSWORD: "E2e-Bootstrap-Pass-7f3k9q"
 
       - name: Run frontend unit tests
         working-directory: frontend

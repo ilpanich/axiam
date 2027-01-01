@@ -101,6 +101,11 @@ impl Address {
 /// provider reported none (`<subject>.<provider id>@federated.local`).
 pub const PLACEHOLDER_EMAIL_DOMAIN: &str = "federated.local";
 
+/// The number of consecutive failed password attempts that disables a password
+/// until it is replaced or an administrator unlocks the account (NIST SP
+/// 800-63B-4 §3.2.2).
+pub const PASSWORD_FAILURE_LIMIT: u32 = 100;
+
 #[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct User {
     pub id: Uuid,
@@ -120,6 +125,12 @@ pub struct User {
     pub failed_login_attempts: u32,
     pub last_failed_login_at: Option<DateTime<Utc>>,
     pub locked_until: Option<DateTime<Utc>>,
+    /// Consecutive failed password attempts, across lockouts (schema v171).
+    /// Cleared by a sign-in with the password and by a write of a new one.
+    /// Server-internal, never serialised.
+    #[serde(default, skip_serializing)]
+    #[schema(ignore = true)]
+    pub password_failures: u32,
     pub email_verified_at: Option<DateTime<Utc>>,
     /// Who [`Self::email`] comes from (M-1), written in the same statement as
     /// the address. `None` when nobody said: a federated sign-in, whose
@@ -209,6 +220,13 @@ pub struct User {
 }
 
 impl User {
+    /// Whether [`PASSWORD_FAILURE_LIMIT`] failures have disabled the password.
+    /// Only the password: a passkey, a provider sign-in and a reset keep
+    /// working. A directory account's password is the directory's business.
+    pub fn password_disabled(&self) -> bool {
+        !self.is_directory_account() && self.password_failures >= PASSWORD_FAILURE_LIMIT
+    }
+
     /// Whether a short-lived artefact issued at `issued_at` (to the
     /// nanosecond) predates the last credential change. The comparison is
     /// inclusive: issued *at* the epoch is refused.
@@ -543,6 +561,12 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub password_unusable: bool,
+    /// Set by an administrator's unlock: a password that
+    /// [`PASSWORD_FAILURE_LIMIT`] failures disabled is accepted again, and the
+    /// count starts at zero. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub reenable_password: bool,
     /// Set only by the password reset's hash write: the repository refuses the
     /// write (`AuthenticationFailed`), inside its own transaction, when the
     /// stored status shuts the account out ([`UserStatus::shuts_out`]). Read
@@ -1028,6 +1052,7 @@ mod tests {
             failed_login_attempts: 0,
             last_failed_login_at: None,
             locked_until: None,
+            password_failures: 0,
             email_verified_at: None,
             email_provenance: None,
             deletion_pending: false,

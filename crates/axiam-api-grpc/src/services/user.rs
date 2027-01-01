@@ -508,16 +508,21 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
         let matched_user = found.as_ref().map(|user| user.id);
         // Only the account a wrong password would have been counted for: one
         // that is locked for its status or a directory account makes no write.
+        // A password disabled by consecutive failures (TA-31) is refused as a
+        // lockout is.
+        let refused_unread = |user: &axiam_core::models::user::User| {
+            user.password_disabled() || axiam_auth::lockout::is_locked_out(user)
+        };
         let counted_but_locked = found
             .as_ref()
             .filter(|user| {
-                axiam_auth::lockout::is_locked_out(user)
+                refused_unread(user)
                     && user.status == UserStatus::Active
                     && !user.is_directory_account()
             })
             .cloned();
         let user = found.filter(|user| {
-            !axiam_auth::lockout::is_locked_out(user)
+            !refused_unread(user)
                 && user.status == UserStatus::Active
                 && !user.is_directory_account()
         });
@@ -615,7 +620,12 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
                 .user_repo
                 .admit_unless_locked(claims_tenant_id, user.id, false)
                 .await
-                .map_err(|e| Status::internal(e.to_string()))?;
+                .map_err(|e| Status::internal(e.to_string()))?
+                && self
+                    .user_repo
+                    .admit_password(claims_tenant_id, user.id)
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
             if !admitted {
                 self.audit_credential_check(
                     claims_tenant_id,
@@ -662,7 +672,7 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             // shared lockout helper — the single source of truth for
             // failed-attempt accrual, no unmetered credential-check path.
             let policy = self.lockout_policy.policy_for(claims_tenant_id).await;
-            axiam_auth::lockout::record_failed_login(
+            axiam_auth::lockout::record_failed_password(
                 &self.user_repo,
                 &policy,
                 claims_tenant_id,

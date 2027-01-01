@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::models::account_lockout::AUDIT_LOGIN_ACCOUNT_LOCKED_OUT;
+use crate::models::account_lockout::{
+    AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, AUDIT_LOGIN_PASSWORD_DISABLED,
+};
 
 // -----------------------------------------------------------------------
 // Notification event type enum
@@ -130,7 +132,9 @@ impl NotificationEventType {
         // Not requests.
         match (action, outcome) {
             // A locked account answers `401`, as a wrong password does.
-            (AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, "Denied") => return vec![Self::AccountLocked],
+            (AUDIT_LOGIN_ACCOUNT_LOCKED_OUT | AUDIT_LOGIN_PASSWORD_DISABLED, "Denied") => {
+                return vec![Self::AccountLocked];
+            }
             // QR13-1: the row a password reset or change writes when the
             // credential committed but the session revocation failed (the
             // request row of that response is a `Failure`).

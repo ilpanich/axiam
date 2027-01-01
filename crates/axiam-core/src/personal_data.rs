@@ -190,6 +190,14 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                absence.",
     },
     UserColumn {
+        name: "password_failures",
+        erasure: None,
+        export: None,
+        note: "TA-31 (schema v171): consecutive failed password attempts, like \
+               `failed_login_attempts`: operational lockout state, which says \
+               nothing once the hash is gone. Not exported.",
+    },
+    UserColumn {
         name: "last_failed_login_at",
         erasure: Some(Erasure::ToNone),
         export: None,

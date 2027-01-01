@@ -14,7 +14,7 @@ use axiam_core::models::email_verification::EmailVerificationRedemption;
 use axiam_core::models::mfa_method::{MfaActivation, MfaFactor, MfaFactorRemoval, MfaMethodType};
 use axiam_core::models::user::{
     Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision,
-    ReplacedAddress, UpdateUser, User, UserStatus,
+    PASSWORD_FAILURE_LIMIT, ReplacedAddress, UpdateUser, User, UserStatus,
 };
 use axiam_core::provisioning::ProvisioningSink;
 use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
@@ -137,6 +137,8 @@ pub(crate) struct UserRow {
     federation_provisioned_at: Option<DateTime<Utc>>,
     /// Schema v145, read for the same.
     no_password_version: Option<i64>,
+    /// Schema v171: consecutive failed password attempts.
+    password_failures: Option<u32>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -241,6 +243,8 @@ struct UserRowWithId {
     federation_provisioned_at: Option<DateTime<Utc>>,
     /// Schema v145, read for the same.
     no_password_version: Option<i64>,
+    /// Schema v171: consecutive failed password attempts.
+    password_failures: Option<u32>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -580,17 +584,23 @@ pub(crate) fn lockout_state(
 impl UserRow {
     fn into_user(self, id: Uuid) -> Result<User, DbError> {
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
+        let no_own_password = has_no_own_password(
+            self.federation_provisioned_at,
+            self.directory_external_id.as_deref(),
+            self.credential_changed_at,
+            self.credential_version,
+            self.no_password_version,
+        );
         let (failed_login_attempts, locked_until) = lockout_state(
-            has_no_own_password(
-                self.federation_provisioned_at,
-                self.directory_external_id.as_deref(),
-                self.credential_changed_at,
-                self.credential_version,
-                self.no_password_version,
-            ),
+            no_own_password,
             self.failed_login_attempts,
             self.locked_until,
         );
+        let password_failures = if no_own_password {
+            0
+        } else {
+            self.password_failures.unwrap_or(0)
+        };
         Ok(User {
             id,
             tenant_id,
@@ -604,6 +614,7 @@ impl UserRow {
             failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
+            password_failures,
             email_verified_at: self.email_verified_at,
             email_provenance: decode_email_provenance(self.email_provenance),
             deletion_pending: self.deletion_pending.unwrap_or(false),
@@ -625,17 +636,23 @@ impl UserRowWithId {
     fn try_into_user(self) -> Result<User, DbError> {
         let id = parse_uuid(&self.record_id, "record_id")?;
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
+        let no_own_password = has_no_own_password(
+            self.federation_provisioned_at,
+            self.directory_external_id.as_deref(),
+            self.credential_changed_at,
+            self.credential_version,
+            self.no_password_version,
+        );
         let (failed_login_attempts, locked_until) = lockout_state(
-            has_no_own_password(
-                self.federation_provisioned_at,
-                self.directory_external_id.as_deref(),
-                self.credential_changed_at,
-                self.credential_version,
-                self.no_password_version,
-            ),
+            no_own_password,
             self.failed_login_attempts,
             self.locked_until,
         );
+        let password_failures = if no_own_password {
+            0
+        } else {
+            self.password_failures.unwrap_or(0)
+        };
         Ok(User {
             id,
             tenant_id,
@@ -651,6 +668,7 @@ impl UserRowWithId {
             failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
+            password_failures,
             email_verified_at: self.email_verified_at,
             email_provenance: decode_email_provenance(self.email_provenance),
             deletion_pending: self.deletion_pending.unwrap_or(false),
@@ -695,6 +713,7 @@ struct LockoutTerms {
 struct CountedLoginRow {
     locked_until: Option<DateTime<Utc>>,
     newly_locked: bool,
+    newly_disabled: bool,
 }
 
 /// SurrealDB implementation of the User repository.
@@ -804,6 +823,7 @@ impl<C: Connection> SurrealUserRepository<C> {
         user_id: Uuid,
         lockout: LockoutTerms,
         charged_in_advance: bool,
+        password: bool,
     ) -> AxiamResult<()> {
         let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
         let user_id_str = user_id.to_string();
@@ -845,6 +865,9 @@ impl<C: Connection> SurrealUserRepository<C> {
              SET \
              failed_login_attempts = IF {NO_OWN_PASSWORD} THEN failed_login_attempts \
              ELSE failed_login_attempts + 1 END, \
+             password_failures = IF $password AND directory_external_id = NONE \
+             AND !{NO_OWN_PASSWORD} THEN (password_failures ?? 0) + 1 \
+             ELSE password_failures END, \
              last_failed_login_at = time::now(), \
              locked_until = IF !{NO_OWN_PASSWORD} AND (failed_login_attempts + 1 >= $threshold) \
              THEN time::now() + duration::from_secs(<int> math::min([ \
@@ -857,7 +880,9 @@ impl<C: Connection> SurrealUserRepository<C> {
              WHERE tenant_id = $tenant_id \
              RETURN locked_until, \
              locked_until > time::now() \
-             AND !($before.locked_until > time::now()) AS newly_locked"
+             AND !($before.locked_until > time::now()) AS newly_locked, \
+             (password_failures ?? 0) >= $limit \
+             AND ($before.password_failures ?? 0) < $limit AS newly_disabled"
         );
         // Compared inside the write, so of guesses that arrive together exactly
         // one reports the lock; an attempt on an account locked already reports
@@ -876,6 +901,8 @@ impl<C: Connection> SurrealUserRepository<C> {
                 .bind(("base_secs", lockout.base_secs))
                 .bind(("mult", lockout.multiplier))
                 .bind(("max_secs", lockout.max_secs))
+                .bind(("password", password))
+                .bind(("limit", PASSWORD_FAILURE_LIMIT))
                 .await
                 .map_err(DbError::from)
                 .and_then(|r| {
@@ -885,18 +912,23 @@ impl<C: Connection> SurrealUserRepository<C> {
                 .and_then(|mut r| r.take::<Vec<CountedLoginRow>>(0).map_err(DbError::from))
         })
         .await?;
+        let counted = rows.into_iter().next();
         if let Some(sink) = &self.lockout_sink
-            && let Some(CountedLoginRow {
-                locked_until: Some(locked_until),
-                newly_locked: true,
-            }) = rows.into_iter().next()
+            && let Some(counted) = counted
         {
-            sink.locked_out(AccountLockout {
-                tenant_id,
-                user_id,
-                locked_until,
-                charged_in_advance,
-            });
+            if counted.newly_disabled {
+                sink.password_disabled(tenant_id, user_id, charged_in_advance);
+            }
+            if counted.newly_locked
+                && let Some(locked_until) = counted.locked_until
+            {
+                sink.locked_out(AccountLockout {
+                    tenant_id,
+                    user_id,
+                    locked_until,
+                    charged_in_advance,
+                });
+            }
         }
         Ok(())
     }
@@ -1165,7 +1197,7 @@ impl<C: Connection> SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, no_password_version, \
+                        federation_provisioned_at, no_password_version, password_failures, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND status != 'Deleted'{filter} \
@@ -1550,6 +1582,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             if input.locked_until.is_some() {
                 sets.push("locked_until = $locked_until");
             }
+            // A write of a password does this itself, below.
+            if input.reenable_password && input.password_hash.is_none() {
+                sets.push("password_failures = 0");
+            }
             if input.email_verified_at.is_some() {
                 sets.push("email_verified_at = $email_verified_at");
             }
@@ -1593,6 +1629,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 if input.locked_until.is_none() {
                     sets.push(&clears_unlocked);
                 }
+                // A new password starts a new run of failures.
+                sets.push("password_failures = 0");
                 sets.push("credential_changed_at = time::now()");
                 sets.push("credential_version = (credential_version ?? 0) + 1");
             }
@@ -2417,7 +2455,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, no_password_version, \
+                        federation_provisioned_at, no_password_version, password_failures, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND directory_external_id = $external_id \
@@ -2457,7 +2495,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, no_password_version, \
+                        federation_provisioned_at, no_password_version, password_failures, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id \
@@ -3217,6 +3255,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         const REFUND: &str = "SELECT meta::id(id) AS record_id FROM \
              (UPDATE type::record('user', $id) SET \
                  failed_login_attempts = $restored, \
+                 password_failures = math::max([(password_failures ?? 0) - 1, 0]), \
                  locked_until = NONE, \
                  updated_at = time::now() \
               WHERE tenant_id = $tenant_id \
@@ -3376,8 +3415,60 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             multiplier: backoff_multiplier,
             max_secs: max_lockout_secs,
         };
-        self.count_failed_login(tenant_id, user_id, lockout, false)
+        self.count_failed_login(tenant_id, user_id, lockout, false, false)
             .await
+    }
+
+    async fn increment_failed_password_logins(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout_threshold: u32,
+        base_lockout_secs: i64,
+        backoff_multiplier: f64,
+        max_lockout_secs: i64,
+    ) -> AxiamResult<()> {
+        let lockout = LockoutTerms {
+            threshold: lockout_threshold,
+            base_secs: base_lockout_secs,
+            multiplier: backoff_multiplier,
+            max_secs: max_lockout_secs,
+        };
+        self.count_failed_login(tenant_id, user_id, lockout, false, true)
+            .await
+    }
+
+    async fn admit_password(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        // Writes only when there is a run to end. The limit is compared inside
+        // the write: of guesses sent together, the right one that lands after
+        // the hundredth wrong one is refused.
+        let admitted = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET password_failures = 0, \
+                         updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND password_failures > 0 \
+                         AND password_failures < $limit RETURN NONE; \
+                     SELECT VALUE (password_failures ?? 0) < $limit \
+                         OR directory_external_id != NONE \
+                     FROM type::record('user', $id) WHERE tenant_id = $tenant_id",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("limit", PASSWORD_FAILURE_LIMIT))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<bool> = result.take(1).map_err(DbError::from)?;
+            Ok::<_, DbError>(rows.first().copied().unwrap_or(false))
+        })
+        .await?;
+        Ok(admitted)
     }
 
     async fn increment_failed_logins_in_advance(
@@ -3395,7 +3486,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             multiplier: backoff_multiplier,
             max_secs: max_lockout_secs,
         };
-        self.count_failed_login(tenant_id, user_id, lockout, true)
+        // Always a password: OPAQUE `login/start`.
+        self.count_failed_login(tenant_id, user_id, lockout, true, true)
             .await
     }
 

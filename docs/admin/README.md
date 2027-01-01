@@ -768,6 +768,33 @@ The person signing in is still answered as for a wrong password.
 - The mails are limited by the rule's window, as for every event: further lockouts
   of the tenant within it are counted in the next mail.
 
+## Password disabled after 100 failed attempts
+
+Failed password attempts are also counted across lockouts. The hundredth in a row
+disables the password: it is answered as a wrong one, over REST, OPAQUE and gRPC,
+until a new password is written (a password reset by mail, or a SCIM password
+write) or an administrator with `users:admin` unlocks the account
+(`POST /api/v1/users/{user_id}/unlock`). Each of these, and a sign-in with the
+password, starts the count again. Unlock only for a person you have identified:
+the old password then works again, and so does guessing it.
+Passkeys and sign-in through a provider are not affected. AXIAM writes `login.password_disabled` to the audit log, which
+**Account locked** rules mail, and mails the owner's verified address. Directory
+accounts are not counted: their lockout is the directory's.
+
+**If it happens to your only administrator**, and there is no passkey, no linked
+provider and no working mail, the operator lifts it in the database. Look up the
+account, then clear the count and the temporary lock:
+
+```sql
+SELECT id, tenant_id, username FROM user WHERE username = '<name>';
+UPDATE type::record('user', '<id>')
+    SET password_failures = 0, failed_login_attempts = 0, locked_until = NONE;
+```
+
+[Rows that rekey cannot rewrite](../deployment/README.md#rows-that-rekey-cannot-rewrite), step 3, shows how to run a
+statement. Then register a passkey for that account, or set up mail and verify its
+address, so that the next time needs no database access.
+
 ## Lockout while OPAQUE is optional
 
 Under `opaque_mode: optional`, **one mistyped password counts as two failed

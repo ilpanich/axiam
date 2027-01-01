@@ -887,6 +887,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "email_template_kind_sign_in_factor_changed",
         sql: SCHEMA_V170,
     },
+    Migration {
+        version: 171,
+        name: "password_failures",
+        sql: SCHEMA_V171,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7293,6 +7298,15 @@ DEFINE FIELD OVERWRITE kind ON TABLE email_template TYPE string
                       'password_changed', 'sign_in_factor_changed'];
 ";
 
+// -----------------------------------------------------------------------
+// Schema v171 — TA-31: consecutive failed password attempts
+// -----------------------------------------------------------------------
+//
+// Optional, no backfill: a row without it has had none counted.
+const SCHEMA_V171: &str = "\
+DEFINE FIELD IF NOT EXISTS password_failures ON TABLE user TYPE option<int>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10088,8 +10102,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&170),
-            "v170 is the newest migration (TA-30: the template kind \
+            Some(&171),
+            "v171 is the newest migration (TA-31: the optional \
+              `user.password_failures`, additive, no backfill); \
+             v170 was (TA-30: the template kind \
               `sign_in_factor_changed`, an `OVERWRITE`, no row changes); \
              v169 was (TA-27: the optional \
               `oauth2_registration_token.redemption_id` and \

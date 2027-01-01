@@ -8,13 +8,17 @@
 //! directory's does not. `tests/password_changed_notice_test.rs` holds the list
 //! of all writers.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
+use axiam_audit::PasswordDisabledNotice;
 use axiam_core::error::AxiamResult;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
-    FederationConfigRepository, FederationLinkRepository, TenantRepository, UserRepository,
+    FederationConfigRepository, FederationLinkRepository, MailPublisher, TenantRepository,
+    UserRepository,
 };
 use chrono::Utc;
 use surrealdb::Connection;
@@ -118,6 +122,87 @@ async fn send<C: Connection + Clone>(
         enqueued_at: Utc::now(),
     };
     state.mail.mail_outbound_publisher.publish(msg).await
+}
+
+/// The mail that tells an owner that 100 failed attempts have disabled the
+/// password (TA-31). It uses the administrator-notification template, addressed
+/// to the account's own verified address.
+pub struct PasswordDisabledMail<U, T, P> {
+    users: U,
+    tenants: T,
+    publisher: P,
+}
+
+impl<U, T, P> PasswordDisabledMail<U, T, P>
+where
+    U: UserRepository,
+    T: TenantRepository,
+    P: MailPublisher,
+{
+    pub fn new(users: U, tenants: T, publisher: P) -> Self {
+        Self {
+            users,
+            tenants,
+            publisher,
+        }
+    }
+
+    async fn send(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let user = self.users.get_by_id(tenant_id, user_id).await?;
+        if !is_told(&user) {
+            return Ok(());
+        }
+        let org_id = self
+            .tenants
+            .get_by_id(tenant_id)
+            .await
+            .map(|t| t.organization_id)
+            .unwrap_or_else(|_| Uuid::nil());
+        self.publisher
+            .publish(OutboundMailMessage {
+                mail_type: MailType::Notification,
+                tenant_id,
+                org_id,
+                user_id,
+                to_address: user.email,
+                template_context: serde_json::json!({
+                    "event": "Password disabled",
+                    "action": "password sign-in",
+                    "outcome": "Denied",
+                    "suppressed_count": "0",
+                    "window_note": "",
+                    "details": "100 sign-in attempts in a row with a wrong password have \
+                        disabled the password of your account. Use \"Forgot password\" on \
+                        the sign-in page to set a new one. Passkeys and sign-in through a \
+                        linked provider keep working.",
+                }),
+                attempt_count: 0,
+                enqueued_at: Utc::now(),
+            })
+            .await
+    }
+}
+
+impl<U, T, P> PasswordDisabledNotice for PasswordDisabledMail<U, T, P>
+where
+    U: UserRepository,
+    T: TenantRepository,
+    P: MailPublisher + Send + Sync,
+{
+    fn password_disabled<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if let Err(error) = self.send(tenant_id, user_id).await {
+                tracing::warn!(
+                    %tenant_id, %user_id, %error,
+                    "the password-disabled notice was not enqueued"
+                );
+            }
+        })
+    }
 }
 
 /// Whether the account is sent the notice: its password is AXIAM's, and its

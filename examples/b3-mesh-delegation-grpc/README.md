@@ -77,7 +77,7 @@ docker compose -f docker/docker-compose.e2e.yml \
   up -d --wait
 ./scripts/e2e-bootstrap.sh
 AXIAM_URL=http://localhost:8090 AXIAM_GRPC_URL=http://127.0.0.1:50051 \
-  E2E_ADMIN_PASSWORD='Test@Admin123!' \
+  E2E_ADMIN_PASSWORD='E2e-Bootstrap-Pass-7f3k9q' \
   cargo run --manifest-path examples/b3-mesh-delegation-grpc/Cargo.toml
 ```
 

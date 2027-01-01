@@ -1,10 +1,8 @@
 //! User management endpoints (tenant-scoped via JWT).
 
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_auth::policy::check_complexity;
-use axiam_core::error::AxiamError;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::email_address::{EmailSource, fold_email, validate_email_format};
-use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::models::user::{
     CreateUser, UpdateUser, User, UserStatus, drop_provisioned_metadata,
 };
@@ -28,20 +26,45 @@ use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity, SsfSubject
 // Input validation helpers (CQ-B26)
 // -----------------------------------------------------------------------
 
-/// Minimum password policy applied at user-create time (CQ-B26).
-///
-/// The tenant's full policy (HIBP, history) is enforced by AuthService
-/// at login.  This guard ensures obviously weak passwords are rejected
-/// at the API boundary without requiring the full policy infrastructure.
-const MINIMUM_PASSWORD_POLICY: PasswordPolicy = PasswordPolicy {
-    min_length: 8,
-    require_uppercase: false,
-    require_lowercase: false,
-    require_digits: false,
-    require_symbols: false,
-    password_history_count: 0,
-    hibp_check_enabled: false,
-};
+/// The tenant's rules for a password that someone writes for an account
+/// (N-046), as for one the person chooses: length, complexity, history and the
+/// breach list. `user_id` is `None` for an account not yet created, which has no
+/// history. Refused as [`AxiamError::PasswordPolicy`].
+pub async fn check_new_password<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Option<Uuid>,
+    password: &str,
+) -> AxiamResult<()> {
+    use axiam_core::repository::{SettingsRepository as _, TenantRepository as _};
+
+    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
+    let mut policy = state
+        .settings_repo
+        .get_effective_settings(tenant.organization_id, tenant_id)
+        .await?
+        .password_policy();
+    if user_id.is_none() {
+        policy.password_history_count = 0;
+    }
+    let result = axiam_auth::policy::evaluate_password(
+        password,
+        &state.auth_config.peppers(),
+        &policy,
+        tenant_id,
+        user_id.unwrap_or_else(Uuid::nil),
+        &state.password_history_repo,
+        Some(&state.http_client),
+        state.hash_gate(),
+    )
+    .await?;
+    if result.is_ok() {
+        return Ok(());
+    }
+    Err(AxiamError::PasswordPolicy {
+        message: result.error_message(),
+    })
+}
 
 // -----------------------------------------------------------------------
 // Request / response types
@@ -219,15 +242,9 @@ pub async fn create<C: Connection + Clone>(
         .await?;
     let mut req = read_or_return!(body).into_inner();
 
-    // CQ-B26: validate email format and password complexity before insert.
+    // CQ-B26: validate email format and the password before insert.
     validate_email_format(&req.email)?;
-    let pw_violations = check_complexity(&req.password, &MINIMUM_PASSWORD_POLICY);
-    if !pw_violations.is_empty() {
-        let details: Vec<String> = pw_violations.iter().map(|v| v.to_string()).collect();
-        return Err(AxiamApiError(AxiamError::PasswordPolicy {
-            message: details.join("; "),
-        }));
-    }
+    check_new_password(&state, user.tenant_id, None, &req.password).await?;
 
     use axiam_core::repository::{SettingsRepository as _, TenantRepository as _};
 
@@ -435,7 +452,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
         (status = 400, description = "`validation_error`, including a self-service email change without `current_password`, a change of one's own `username` in a tenant served by SCIM or a directory, a `metadata` that is no object, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"),
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
-        (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
+        (status = 403, description = "Missing `users:update` on another user, or missing `users:admin` to change the status of a `Locked` account to another one, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
         (status = 409, description = "`conflict`: the new `username` or `email` is another account's username or address; `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
@@ -585,14 +602,27 @@ pub async fn update<C: Connection + Clone>(
     // So is the address, when the write carries one — read AFTER the reactor
     // hook above, which may itself have set `email`: the new address may need
     // the verification mail (below).
-    let before = if input.username.is_some() || input.email.is_some() {
-        // Not `.ok()`: the collision check below must not be skipped.
+    let before = if input.username.is_some() || input.email.is_some() || input.status.is_some() {
+        // Not `.ok()`: the checks below must not be skipped.
         Some(state.user_repo.get_by_id(scope, target_id).await?)
-    } else if input.status.is_some() {
-        state.user_repo.get_by_id(scope, target_id).await.ok()
     } else {
         None
     };
+
+    // N-049: lifting a lock is what `/unlock` does, and asks what it asks. Any
+    // other status lifts it: `Inactive` would only be a step to `Active`.
+    if input
+        .status
+        .as_ref()
+        .is_some_and(|s| *s != UserStatus::Locked)
+        && before
+            .as_ref()
+            .is_some_and(|b| b.status == UserStatus::Locked)
+    {
+        RequirePermission::new("users:admin", Uuid::nil())
+            .check(&user, authz.get_ref().as_ref())
+            .await?;
+    }
 
     // N-047: an address is held to the format a creation demands, a reactor's
     // too. One the account already has is not: a client repeats it.
@@ -946,7 +976,7 @@ pub async fn delete<C: Connection + Clone>(
     tag = "users",
     params(("user_id" = Uuid, Path, description = "User ID")),
     responses(
-        (status = 200, description = "User unlocked. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has", body = UserResponse),
+        (status = 200, description = "User unlocked; a password disabled by 100 failed attempts in a row is accepted again. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has", body = UserResponse),
         (status = 404, description = "User not found"),
         (status = 409, description = "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"),
     ),
@@ -971,6 +1001,7 @@ pub async fn unlock<C: Connection + Clone>(
         locked_until: Some(None),
         last_failed_login_at: Some(None),
         status: Some(UserStatus::Active),
+        reenable_password: true,
         ..Default::default()
     };
 

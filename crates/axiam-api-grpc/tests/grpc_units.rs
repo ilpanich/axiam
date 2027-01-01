@@ -627,6 +627,7 @@ fn active_user(tenant: Uuid, password_hash: String) -> User {
         failed_login_attempts: 0,
         last_failed_login_at: None,
         locked_until: None,
+        password_failures: 0,
         email_verified_at: None,
         email_provenance: None,
         deletion_pending: false,

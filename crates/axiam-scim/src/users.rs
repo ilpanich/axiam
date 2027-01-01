@@ -45,11 +45,12 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_api_rest::handlers::users::{changed_names, refuse_taken_names};
+use axiam_api_rest::handlers::users::{changed_names, check_new_password, refuse_taken_names};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::ActorType;
 use axiam_core::models::email_address::{EmailSource, validate_email_format};
 use axiam_core::models::notification_rule::NotificationEventType;
+use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::user::{
     Address, CreateUser, ReplacedAddress, UpdateUser, User, UserStatus,
 };
@@ -634,6 +635,48 @@ async fn refuse_password_write_under_opaque_required<C: Connection + Clone>(
     Ok(())
 }
 
+/// Whether `password` is the one `stored` is the hash of.
+async fn repeats_password<C: Connection + Clone>(
+    state: &AppState<C>,
+    stored: &str,
+    password: &str,
+) -> AxiamResult<bool> {
+    let peppers = state.auth_config.peppers();
+    let (password, stored) = (password.to_owned(), stored.to_owned());
+    state
+        .hash_gate()
+        // A stored value that is no hash is not this password.
+        .run(move || {
+            peppers
+                .verify(&password, &stored)
+                .is_ok_and(|verdict| verdict.is_match())
+        })
+        .await
+}
+
+/// Keep a replaced password's hash for the history rule. The new password is
+/// already written, so a failure is logged, not answered.
+async fn remember_password<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    replaced: String,
+) {
+    use axiam_core::repository::PasswordHistoryRepository as _;
+
+    if let Err(error) = state
+        .password_history_repo
+        .create(CreatePasswordHistoryEntry {
+            tenant_id,
+            user_id,
+            password_hash: replaced,
+        })
+        .await
+    {
+        tracing::error!(%tenant_id, %user_id, %error, "the replaced password was not kept in history");
+    }
+}
+
 /// `POST /scim/v2/Users`
 pub async fn create<C: Connection + Clone>(
     http_req: HttpRequest,
@@ -652,8 +695,9 @@ pub async fn create<C: Connection + Clone>(
         )
     })?;
 
-    if req.password.is_some() {
+    if let Some(password) = &req.password {
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
+        check_new_password(&state, user.tenant_id(), None, password).await?;
     }
     let metadata = build_scim_metadata(&req.external_id, &req.name);
     let no_own_password = req.password.is_none();
@@ -1223,13 +1267,25 @@ pub async fn patch<C: Connection + Clone>(
     if delta.password.is_some() {
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
+    // The tenant's rules, as for every write of a password (N-046). The history
+    // keeps a replaced password only: a provisioner that sends the same one on
+    // every sync must not find it there.
+    let mut replaced_hash = None;
     let password_hash = match &delta.password {
-        Some(pw) => Some(
-            state
-                .hash_gate()
-                .hash(state.auth_config.peppers(), pw)
-                .await?,
-        ),
+        Some(pw) => {
+            check_new_password(&state, user.tenant_id(), Some(id), pw).await?;
+            if !current.password_hash.is_empty()
+                && !repeats_password(&state, &current.password_hash, pw).await?
+            {
+                replaced_hash = Some(current.password_hash.clone());
+            }
+            Some(
+                state
+                    .hash_gate()
+                    .hash(state.auth_config.peppers(), pw)
+                    .await?,
+            )
+        }
         None => None,
     };
 
@@ -1287,6 +1343,9 @@ pub async fn patch<C: Connection + Clone>(
             .update_with_replaced_address(user.tenant_id(), id, update)
             .await?;
         raise_notification(&http_req, NotificationEventType::UserUpdated);
+        if let Some(replaced) = replaced_hash {
+            remember_password(&state, user.tenant_id(), id, replaced).await;
+        }
         // Committed: a failure from here on is answered after the events are out.
         let mut failed: Option<AxiamError> = authz
             .get_ref()

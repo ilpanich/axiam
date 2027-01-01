@@ -26,7 +26,7 @@ set -euo pipefail
 AXIAM_URL="${AXIAM_URL:-http://localhost:8090}"
 ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 
 RUN_ID="$(date +%s)-$$"
 TENANT_A_SLUG="alpha-${RUN_ID}"

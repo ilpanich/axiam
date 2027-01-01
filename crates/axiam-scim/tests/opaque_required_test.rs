@@ -43,7 +43,7 @@ type TestDb = surrealdb::engine::local::Db;
 /// Generated, never a literal: a fixture that carries a credential is a
 /// secret-scanner finding waiting to happen.
 fn generated_secret(prefix: &str) -> String {
-    format!("{prefix}-{}", Uuid::new_v4().simple())
+    format!("{prefix}-Aa1-{}", Uuid::new_v4().simple())
 }
 
 fn test_auth_config() -> AuthConfig {

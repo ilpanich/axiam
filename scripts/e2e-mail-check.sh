@@ -45,7 +45,7 @@
 #   E2E_ORG_SLUG       organization slug         (default test-org)
 #   E2E_TENANT_SLUG    tenant slug               (default default)
 #   E2E_ADMIN_EMAIL    the org super-admin       (default admin@axiam.dev)
-#   E2E_ADMIN_PASSWORD its password              (default Test@Admin123!)
+#   E2E_ADMIN_PASSWORD its password              (default E2e-Bootstrap-Pass-7f3k9q)
 #
 # ---------------------------------------------------------------------------
 # Why this mints its own probe users
@@ -70,7 +70,7 @@ AXIAM_URL="${AXIAM_URL:-https://localhost}"
 ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 SERVICE="${AXIAM_SERVICE:-axiam-server}"
 
 command -v jq >/dev/null 2>&1 || { echo "[e2e-mail-check] ERROR: 'jq' is required on PATH"; exit 1; }

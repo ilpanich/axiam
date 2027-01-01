@@ -54,7 +54,7 @@ import { Api, items } from "./api";
  */
 
 export const PASSWORD =
-  process.env["E2E_ADMIN_PASSWORD"] ?? "Test@Admin123!";
+  process.env["E2E_ADMIN_PASSWORD"] ?? "E2e-Bootstrap-Pass-7f3k9q";
 export const ORG_SLUG = process.env["E2E_ORG_SLUG"] ?? "test-org";
 export const TENANT_A_SLUG = process.env["E2E_TENANT_SLUG"] ?? "default";
 export const TENANT_B_SLUG = "mx-tenant-b";

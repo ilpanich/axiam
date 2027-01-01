@@ -24,7 +24,7 @@ TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 # username rather than email: an email next to a password is a credential
 # pair as far as a secret scanner is concerned, fixture or not.
 ADMIN_EMAIL="${E2E_TENANT_ADMIN_USERNAME:-tenant-admin}"
-ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-Test@Admin123!}}"
+ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}}"
 
 RUN_ID="$(date +%s)-$$"
 CLIENT_NAME="headless-sensor-${RUN_ID}"

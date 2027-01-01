@@ -658,6 +658,8 @@ The 1.0.0 release wave (model 2.38.0) closes **T-469** (#564): the lockout branc
 Automated login attempts using credentials leaked from unrelated services succeed against users who reuse passwords.
 
 > Per-IP and per-user rate limiting, exponential-backoff lockout after N failures, optional HIBP k-anonymity breach check on password set, and org/tenant-enforceable MFA.
+>
+> **Amended 2027-01-01 (TA-31, decision M-14).** A new password needs at least 15 characters where MFA is not enforced, and every write of one, by an administrator, SCIM or bootstrap as by its owner, is judged by the tenant's whole policy, the breach list included.
 
 **T-28 — Phishing harvests password and TOTP code**  
 `End user (browser or SDK)` (Actor) · Spoofing · High · Mitigated
@@ -760,6 +762,8 @@ An attacker who knows a username deliberately fails logins to keep the victim lo
 > Lockout uses exponential backoff rather than a permanent lock, and a successful password reset clears the counter, giving the legitimate user a self-service path back in.
 >
 > **Amended 2026-12-27 (model 2.50.0; ilpanich/axiam#1038, ilpanich/axiam#1058, S2-R1).** See T-564: an account without a password of its own can no longer be locked by a stranger at all.
+>
+> **Amended 2027-01-01 (TA-31).** 100 failed password attempts in a row, counted across lockouts, disable the password until a new one is written or an administrator with `users:admin` unlocks the account (`user.password_failures`, schema v171). Anyone who knows a name can cause this, so it takes nothing else away: passkeys, provider sign-in and the password reset keep working, the answer stays the generic one, and the owner and the audit log are told (`login.password_disabled`). The reset needs a verified address and working mail; an account with neither and no other way to sign in needs that unlock, a SCIM write or, for a sole administrator, the operator's database step in `docs/admin/README.md`. Directory accounts are not counted. A `Locked` status is lifted only with `users:admin`, through `PUT /api/v1/users/{id}` as through `/unlock`. Tests: `password_failure_limit_test.rs`, `account_lockout_event_test.rs`, `password_rules_test.rs`.
 
 **T-36 — Failed-attempt counter race under concurrency**  
 `Lockout & rate limiting` (Process) · Tampering · Medium · Mitigated
@@ -834,6 +838,8 @@ A database disclosure exposes every password hash to offline attack at attacker-
 > Argon2id with OWASP-recommended parameters (m=19 MiB, t=2, p=1) and per-user salts makes bulk cracking expensive; policy enforces a 12-character minimum by default. The `argon2` crate moved to 0.6 in 1.0.0-beta08: the PHC string format is unchanged, the crate now draws the 16-byte salt from the OS RNG itself, and hashes written under 0.5 were verified to still verify.
 >
 > **Amended 2026-12-27 (model 2.50.0; ilpanich/axiam#1076, CA-02).** The pepper is Argon2id's secret input and can be rotated; see T-570.
+>
+> **Amended 2027-01-01 (TA-31).** The default minimum for a new password is 15 characters where MFA is not enforced; 12 applies with enforced MFA.
 
 **T-44 — Stored session tokens usable directly from the datastore**  
 `session / refresh token store` (Store) · Information disclosure · High · Mitigated

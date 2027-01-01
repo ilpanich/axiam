@@ -127,7 +127,7 @@ test.describe("Organization-level super-admin", () => {
       route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
     });
 
-    const current = process.env["E2E_ADMIN_PASSWORD"] ?? "Test@Admin123!";
+    const current = process.env["E2E_ADMIN_PASSWORD"] ?? "E2e-Bootstrap-Pass-7f3k9q";
     const next = "E2e@RotatedOrgAdmin456!";
 
     await page.goto("/profile/change-password");

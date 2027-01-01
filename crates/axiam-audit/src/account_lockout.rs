@@ -1,16 +1,30 @@
 //! The audit row of a lockout, and through it the `account_locked`
 //! notification.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_core::models::account_lockout::{
-    AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, AccountLockout, AccountLockoutSink,
+    AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, AUDIT_LOGIN_PASSWORD_DISABLED, AccountLockout,
+    AccountLockoutSink,
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogRepository, UserRepository};
+use uuid::Uuid;
 
 use crate::notification::NotificationGate;
+
+/// Tells the owner of an account that its password has been disabled.
+pub trait PasswordDisabledNotice: Send + Sync {
+    /// Best effort: the implementation logs what it cannot send.
+    fn password_disabled<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
 
 /// Appends one [`AUDIT_LOGIN_ACCOUNT_LOCKED_OUT`] row per reported lockout.
 /// Given a [`crate::NotifyingAuditLog`], it is what the notification rules see.
@@ -23,6 +37,7 @@ pub struct AccountLockoutAudit<A, U> {
     audit: Arc<A>,
     users: Arc<U>,
     confirm_after: Duration,
+    owner: Option<Arc<dyn PasswordDisabledNotice>>,
 }
 
 impl<A, U> AccountLockoutAudit<A, U> {
@@ -33,7 +48,15 @@ impl<A, U> AccountLockoutAudit<A, U> {
             audit: Arc::new(audit),
             users: Arc::new(users),
             confirm_after,
+            owner: None,
         }
+    }
+
+    /// Also tell the owner when a password is disabled.
+    #[must_use]
+    pub fn with_owner_notice(mut self, notice: Arc<dyn PasswordDisabledNotice>) -> Self {
+        self.owner = Some(notice);
+        self
     }
 }
 
@@ -46,6 +69,33 @@ async fn taken_back<U: UserRepository>(users: &U, lockout: &AccountLockout) -> b
             .locked_until
             .is_none_or(|until| until < lockout.locked_until),
         Err(_) => false,
+    }
+}
+
+/// The row of one event about a sign-in's account.
+async fn append<A: AuditLogRepository>(
+    audit: &A,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    action: &str,
+    metadata: Option<serde_json::Value>,
+) {
+    let entry = CreateAuditLogEntry {
+        tenant_id,
+        actor_id: user_id,
+        actor_type: ActorType::User,
+        action: action.to_owned(),
+        resource_id: Some(user_id),
+        outcome: AuditOutcome::Denied,
+        ip_address: None,
+        metadata,
+        organization_id: None,
+    };
+    if let Err(error) = audit.append(entry).await {
+        tracing::error!(
+            %tenant_id, %user_id, action, %error,
+            "the audit row of a lockout could not be written; nobody is notified of it"
+        );
     }
 }
 
@@ -64,26 +114,41 @@ where
                     return;
                 }
             }
-            let entry = CreateAuditLogEntry {
-                tenant_id: lockout.tenant_id,
-                actor_id: lockout.user_id,
-                actor_type: ActorType::User,
-                action: AUDIT_LOGIN_ACCOUNT_LOCKED_OUT.to_owned(),
-                resource_id: Some(lockout.user_id),
-                outcome: AuditOutcome::Denied,
-                ip_address: None,
-                metadata: Some(serde_json::json!({
+            append(
+                audit.as_ref(),
+                lockout.tenant_id,
+                lockout.user_id,
+                AUDIT_LOGIN_ACCOUNT_LOCKED_OUT,
+                Some(serde_json::json!({
                     "locked_until": lockout.locked_until.to_rfc3339(),
                 })),
-                organization_id: None,
-            };
-            if let Err(error) = audit.append(entry).await {
-                tracing::error!(
-                    tenant_id = %lockout.tenant_id,
-                    user_id = %lockout.user_id,
-                    %error,
-                    "the audit row of a lockout could not be written; nobody is notified of it"
-                );
+            )
+            .await;
+        });
+    }
+
+    fn password_disabled(&self, tenant_id: Uuid, user_id: Uuid, charged_in_advance: bool) {
+        let (audit, users) = (Arc::clone(&self.audit), Arc::clone(&self.users));
+        let (owner, confirm_after) = (self.owner.clone(), self.confirm_after);
+        tokio::spawn(async move {
+            if charged_in_advance {
+                // A right password takes the charge back.
+                tokio::time::sleep(confirm_after).await;
+                let user = users.get_by_id(tenant_id, user_id).await;
+                if user.is_ok_and(|user| !user.password_disabled()) {
+                    return;
+                }
+            }
+            append(
+                audit.as_ref(),
+                tenant_id,
+                user_id,
+                AUDIT_LOGIN_PASSWORD_DISABLED,
+                None,
+            )
+            .await;
+            if let Some(owner) = owner {
+                owner.password_disabled(tenant_id, user_id).await;
             }
         });
     }

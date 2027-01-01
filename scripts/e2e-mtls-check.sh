@@ -42,7 +42,7 @@
 #   E2E_ORG_SLUG       default test-org
 #   E2E_TENANT_SLUG    default default
 #   E2E_ADMIN_EMAIL    default admin@axiam.dev
-#   E2E_ADMIN_PASSWORD default Test@Admin123!
+#   E2E_ADMIN_PASSWORD default E2e-Bootstrap-Pass-7f3k9q
 
 set -uo pipefail
 
@@ -50,7 +50,7 @@ AXIAM_URL="${AXIAM_URL:-https://localhost}"
 ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 
 PASS=0; FAIL=0; UNVERIFIED=0
 pass()  { printf '  \033[32mPASS\033[0m %s\n' "$1"; PASS=$((PASS + 1)); }

@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `1.0.0-beta15`, and the OpenTofu state encryption can be enabled. See
   [the upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100) for what to change.
 
+- **Breaking.** A new password needs at least 15 characters unless the tenant enforces MFA (NIST SP 800-63B-4),
+  and the tenant's whole policy (length, character classes, breach list, history) now also judges the passwords
+  written by `POST /api/v1/users`, SCIM and bootstrap. Passwords already set keep working. 100 failed password
+  attempts in a row now disable the password until it is reset or an administrator unlocks the account (schema v171). Lifting a `Locked` status through
+  `PUT /api/v1/users/{id}` needs `users:admin`, as `/unlock` does.
 - An Art. 17 erasure left the erased account's id in the `action` of request rows, where the path names it, so the
   rows stayed linked to each other and to the pseudonym. Such a path segment is now made the nil UUID, and the
   upgrade does so once for accounts erased before (schema v167). Signatures over the audit log stay valid.

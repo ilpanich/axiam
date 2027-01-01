@@ -523,6 +523,39 @@ pub trait UserRepository: Send + Sync {
         )
     }
 
+    /// [`Self::increment_failed_logins`] for a wrong **password**: it also
+    /// counts toward [`crate::models::user::PASSWORD_FAILURE_LIMIT`], in the
+    /// same write. The default does not, which is enough for a test double.
+    fn increment_failed_password_logins(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout_threshold: u32,
+        base_lockout_secs: i64,
+        backoff_multiplier: f64,
+        max_lockout_secs: i64,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        self.increment_failed_logins(
+            tenant_id,
+            user_id,
+            lockout_threshold,
+            base_lockout_secs,
+            backoff_multiplier,
+            max_lockout_secs,
+        )
+    }
+
+    /// A password has just verified: end the run of password failures, unless
+    /// the limit was reached meanwhile. `false` then, and the sign-in is
+    /// refused. The default admits, which is enough for a test double.
+    fn admit_password(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async { Ok(true) }
+    }
+
     /// Write the row of a locked account that was just refused, without
     /// counting the attempt or touching the lock (S2-R1).
     ///

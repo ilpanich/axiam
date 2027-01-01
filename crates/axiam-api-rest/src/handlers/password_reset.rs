@@ -415,7 +415,7 @@ pub async fn confirm_reset<C: Connection + Clone>(
                 req.tenant_id,
                 &req.token,
                 &req.new_password,
-                &settings.password,
+                &settings.password_policy(),
                 &state.auth_config.peppers(),
                 Some(&state.http_client),
                 // SA-06 / N7 (SR4-2): written by the same transaction as the hash.

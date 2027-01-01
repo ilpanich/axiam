@@ -701,9 +701,9 @@ impl<
         //    write a wrong password costs (S2-R1), so that an account that is
         //    never locked, because it has no password of its own, is not the one
         //    whose answer stays slow past the threshold.
-        if let Some(locked_until) = user.locked_until
-            && locked_until > Utc::now()
-        {
+        // A password disabled by consecutive failures (TA-31) is refused the
+        // same way.
+        if user.password_disabled() || crate::lockout::is_locked_out(&user) {
             self.equalising_dummy_verify().await?;
             crate::lockout::note_refused_login(&self.user_repo, input.tenant_id, &user).await?;
             return Err(AuthError::InvalidCredentials.into());
@@ -730,7 +730,7 @@ impl<
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
         if !verdict.is_match() {
-            self.record_failed_login(input.tenant_id, &user, input.lockout_policy.as_ref())
+            self.record_failed_password(input.tenant_id, &user, input.lockout_policy.as_ref())
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
@@ -1103,6 +1103,13 @@ impl<
             .user_repo
             .admit_unless_locked(tenant_id, user.id, clear_failures)
             .await?
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        // TA-31: a password that verified ends its run of failures, and one
+        // disabled meanwhile is refused.
+        if matches!(path, "password" | "opaque")
+            && !self.user_repo.admit_password(tenant_id, user.id).await?
         {
             return Err(AuthError::InvalidCredentials.into());
         }
@@ -2784,7 +2791,7 @@ impl<
             return Err(AuthError::DirectoryAccountPassword.into());
         }
 
-        if crate::lockout::is_locked_out(&user) {
+        if user.password_disabled() || crate::lockout::is_locked_out(&user) {
             self.equalising_dummy_verify().await?;
             return Err(AuthError::InvalidCredentials.into());
         }
@@ -2801,17 +2808,13 @@ impl<
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
         if !verdict.is_match() {
-            self.record_failed_login(tenant_id, &user, lockout_policy)
+            self.record_failed_password(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
         // Guesses sent together were all read before the first of them locked
         // the account; the right one among them is refused like the rest.
-        if !self
-            .user_repo
-            .admit_unless_locked(tenant_id, user_id, false)
-            .await?
-        {
+        if !self.admit_verified_password(tenant_id, user_id).await? {
             return Err(AuthError::InvalidCredentials.into());
         }
         if user.credential_changed_at.is_none() {
@@ -2936,9 +2939,7 @@ impl<
             return Err(AuthError::DirectoryAccountPassword.into());
         }
 
-        if let Some(locked_until) = user.locked_until
-            && locked_until > Utc::now()
-        {
+        if user.password_disabled() || crate::lockout::is_locked_out(&user) {
             self.equalising_dummy_verify().await?;
             return Err(AuthError::InvalidCredentials.into());
         }
@@ -2953,17 +2954,13 @@ impl<
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
         if !verdict.is_match() {
-            self.record_failed_login(tenant_id, &user, lockout_policy)
+            self.record_failed_password(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
         // Asked again after the verify, as there: guesses sent together were
         // all read before the first of them locked the account.
-        if !self
-            .user_repo
-            .admit_unless_locked(tenant_id, user_id, false)
-            .await?
-        {
+        if !self.admit_verified_password(tenant_id, user_id).await? {
             return Err(AuthError::InvalidCredentials.into());
         }
         if user.credential_changed_at.is_none() {
@@ -3686,7 +3683,34 @@ impl<
         policy: Option<&LockoutPolicy>,
     ) -> AxiamResult<()> {
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
-        self.record_failed_login(tenant_id, &user, policy).await
+        self.record_failed_password(tenant_id, &user, policy).await
+    }
+
+    /// Whether a password that has just verified may be acted on: no lockout is
+    /// in force and the password was not disabled meanwhile.
+    async fn admit_verified_password(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        Ok(self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+            && self.user_repo.admit_password(tenant_id, user_id).await?)
+    }
+
+    async fn record_failed_password(
+        &self,
+        tenant_id: Uuid,
+        user: &axiam_core::models::user::User,
+        policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<()> {
+        let fallback;
+        let policy = match policy {
+            Some(p) => p,
+            None => {
+                fallback = crate::lockout::policy_from_config(&self.config);
+                &fallback
+            }
+        };
+        crate::lockout::record_failed_password(&self.user_repo, policy, tenant_id, user).await
     }
 
     async fn record_failed_login(

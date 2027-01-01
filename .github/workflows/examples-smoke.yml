@@ -258,7 +258,7 @@ jobs:
         # value scripts/e2e-bootstrap.sh seeds the stack with; the tenant admin
         # it provisions shares it, so one variable covers both accounts.
         env:
-          E2E_ADMIN_PASSWORD: Test@Admin123!
+          E2E_ADMIN_PASSWORD: E2e-Bootstrap-Pass-7f3k9q
         run: cargo run --locked
 
       # b6 is the organization-scope example, so it signs in as the

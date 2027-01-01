@@ -146,7 +146,7 @@ async fn duplicate_user_create_returns_409() {
     let payload = serde_json::json!({
         "username": "duplicate-user",
         "email": "duplicate-user@example.com",
-        "password": "securepass123"
+        "password": "Securepass-12345"
     });
 
     // First create succeeds.

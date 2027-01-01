@@ -11,13 +11,16 @@ use std::time::Duration;
 use actix_web::{App, test, web};
 use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
+use axiam_api_rest::handlers::password_notice::PasswordDisabledMail;
 use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_audit::{AccountLockoutAudit, NotificationSink, NotifyEveryRow, NotifyingAuditLog};
 use axiam_auth::config::AuthConfig;
 use axiam_core::at_rest::Location;
 use axiam_core::error::AxiamResult;
-use axiam_core::models::account_lockout::AUDIT_LOGIN_ACCOUNT_LOCKED_OUT;
+use axiam_core::models::account_lockout::{
+    AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, AUDIT_LOGIN_PASSWORD_DISABLED,
+};
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome};
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::models::notification_rule::{CreateNotificationRule, NotificationEventType};
@@ -432,4 +435,100 @@ async fn an_account_locked_rule_mails_once_for_a_password_lockout() {
     assert_eq!(sent[0].to_address, "soc@example.com");
     assert_eq!(sent[0].tenant_id, fx.tenant_id);
     assert_eq!(sent[0].template_context["event"], "account_locked");
+}
+
+/// TA-31: the hundredth failed password in a row writes one row and tells the
+/// owner, and a directory account is left to its directory.
+#[actix_rt::test]
+async fn the_hundredth_failed_password_is_recorded_and_the_owner_told() {
+    let fx = fixture().await;
+    fx.change(UpdateUser {
+        email_verified_at: Some(Some(chrono::Utc::now())),
+        ..Default::default()
+    })
+    .await;
+    let outbox = Outbox::default();
+    let sink = AccountLockoutAudit::new(
+        SurrealAuditLogRepository::new(fx.db.clone()),
+        SurrealUserRepository::new(fx.db.clone()),
+        Duration::ZERO,
+    )
+    .with_owner_notice(Arc::new(PasswordDisabledMail::new(
+        SurrealUserRepository::new(fx.db.clone()),
+        SurrealTenantRepository::new(fx.db.clone()),
+        outbox.clone(),
+    )));
+    let users = SurrealUserRepository::new(fx.db.clone()).with_lockout_sink(Arc::new(sink));
+    // No temporary lock in the way.
+    let fail = async || {
+        users
+            .increment_failed_password_logins(fx.tenant_id, fx.victim, 1000, 1, 1.0, 1)
+            .await
+            .unwrap();
+    };
+    for _ in 0..99 {
+        fail().await;
+    }
+    assert!(!fx.user().await.password_disabled());
+    for _ in 0..3 {
+        fail().await;
+    }
+    assert!(fx.user().await.password_disabled());
+    assert!(!users.admit_password(fx.tenant_id, fx.victim).await.unwrap());
+
+    let filter = AuditLogFilter {
+        action: Some(AUDIT_LOGIN_PASSWORD_DISABLED.into()),
+        ..Default::default()
+    };
+    for _ in 0..300 {
+        if !outbox.0.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let rows = SurrealAuditLogRepository::new(fx.db.clone())
+        .list(fx.tenant_id, filter, Pagination::default())
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    {
+        let sent = outbox.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].to_address, "victim@example.com");
+    }
+
+    // A charge taken back leaves the count where it was (OPAQUE).
+    fx.change(UpdateUser {
+        password_hash: Some(axiam_auth::password::hash_password(&other_password(), None).unwrap()),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(fx.user().await.password_failures, 0);
+    users
+        .increment_failed_logins_in_advance(fx.tenant_id, fx.victim, 1000, 1, 1.0, 1)
+        .await
+        .unwrap();
+    let charged = fx.user().await;
+    assert_eq!(charged.password_failures, 1);
+    users
+        .refund_failed_login(
+            fx.tenant_id,
+            fx.victim,
+            charged.failed_login_attempts,
+            charged.last_failed_login_at.unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fx.user().await.password_failures, 0);
+
+    // A directory account's password is the directory's business.
+    users
+        .mark_directory_account(fx.tenant_id, fx.victim, "entry-uuid")
+        .await
+        .unwrap();
+    fail().await;
+    assert_eq!(fx.user().await.password_failures, 0);
+    assert!(!fx.user().await.password_disabled());
 }

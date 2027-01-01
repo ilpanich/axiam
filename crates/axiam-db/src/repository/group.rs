@@ -149,6 +149,8 @@ impl MemberRow {
             failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
+            // Listing members asks for no sign-in.
+            password_failures: 0,
             email_verified_at: self.email_verified_at,
             email_provenance: super::user::decode_email_provenance(self.email_provenance),
             // Group queries do not fetch GDPR deletion fields — safe defaults.

@@ -1408,6 +1408,10 @@ approval page showed it.
 
 ##### TA-31 — Password rules
 
+> **EXECUTED** 2027-01-01. A 15-character minimum where MFA is not enforced (`SecuritySettings::password_policy`; no stored value rewritten, stricter ones stay); the tenant's policy on REST and SCIM writes and bootstrap (breach list included, fail-open); 100 failures in a row disable the password (schema v171, audit `login.password_disabled`, owner mail); `Locked` is lifted only with `users:admin`. N-032, N-033, N-046, N-049 held; SCIM `active` had no such gap.
+> - **Failed before:** `password_failure_limit_test` (right password accepted after 100); `password_rules_test` (14-character change 204, create 201, `Locked` to `Active` 200); `bootstrap_refuses_a_password_of_14_characters` (201); `scim_password_writes_apply_the_tenants_policy` (201).
+> - **Not foreseen:** the reset needs a verified address and mail, so `/unlock` (`users:admin`) lifts the disablement too and the administrator guide has the operator's step for a sole administrator (maintainer's decision); a provisioner that re-sends a password below 15 on every sync is now refused; no password-hash import exists; under OPAQUE the server cannot check that a record matches the judged password; e2e and example passwords had to be lengthened.
+
 **Origin:** M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2. **Where:** axiam. **Size:** M. **Model:** Sonnet (policy values and three more callers).
 
 **Do:** Raise the minimum to 15 where MFA is not enforced, effective at the next password change. Apply the tenant's policy to administrator and SCIM writes and to the first administrator. Disable a password after 100 consecutive failures until it is reset. Decide `Locked` to `Active` only with `users:admin`.

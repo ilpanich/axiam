@@ -5245,6 +5245,7 @@ mod personal_data_export_tests {
             deletion_pending: false,
             scheduled_purge_at: None,
             totp_last_used_step: None,
+            password_failures: 0,
             phone_number: None,
             phone_number_verified_at: None,
             address: None,

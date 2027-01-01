@@ -383,6 +383,7 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
             Ok(true) => {
                 user.failed_login_attempts = charged - 1;
                 user.locked_until = None;
+                user.password_failures = user.password_failures.saturating_sub(1);
             }
             Ok(false) => {}
             Err(e) => tracing::warn!(
@@ -731,7 +732,9 @@ async fn charge_login_start<U: UserRepository>(
     user: Option<&axiam_core::models::user::User>,
     policy: &axiam_core::models::settings::LockoutPolicy,
 ) -> Option<axiam_auth::opaque::LoginStartCharge> {
-    let Some(user) = user.filter(|u| !axiam_auth::lockout::is_locked_out(u)) else {
+    let Some(user) =
+        user.filter(|u| !u.password_disabled() && !axiam_auth::lockout::is_locked_out(u))
+    else {
         // Unknown or locked: the same two calls, against no row.
         let nobody = Uuid::new_v4();
         let _ = user_repo
@@ -776,6 +779,11 @@ async fn charge_login_start<U: UserRepository>(
     let only_this_charge =
         after.failed_login_attempts == user.failed_login_attempts.saturating_add(1);
     if axiam_auth::lockout::is_locked_out(&after) && !only_this_charge {
+        return None;
+    }
+    // TA-31: the charge that reached the limit of consecutive failures is still
+    // served, as one that sets a lock is; one past it is not.
+    if after.password_failures > axiam_core::models::user::PASSWORD_FAILURE_LIMIT {
         return None;
     }
     Some(axiam_auth::opaque::LoginStartCharge {

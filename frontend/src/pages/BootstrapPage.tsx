@@ -79,7 +79,7 @@ export function BootstrapPage() {
       return;
     }
 
-    if (!checkPasswordPolicy(password)) {
+    if (!checkPasswordPolicy(password, 15)) {
       setFormError("Password does not meet the requirements.");
       return;
     }
@@ -266,7 +266,7 @@ export function BootstrapPage() {
             />
             {password.length > 0 && (
               <div className="mt-2">
-                <PasswordPolicyChecker password={password} />
+                <PasswordPolicyChecker password={password} minLength={15} />
               </div>
             )}
           </div>

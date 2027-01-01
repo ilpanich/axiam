@@ -12,13 +12,18 @@ interface PolicyRule {
   test: (pw: string) => boolean;
 }
 
+// The lowest minimum any tenant has. The server asks for 15 unless the tenant
+// enforces MFA, which this page does not know, so the label says both.
+const LOWEST_MINIMUM = 12;
+
 function buildPolicyRules(
   minLength: number,
   requireComplexity: boolean,
+  label = `At least ${minLength} characters`,
 ): PolicyRule[] {
   const rules: PolicyRule[] = [
     {
-      label: `At least ${minLength} characters`,
+      label,
       test: (pw) => pw.length >= minLength,
     },
   ];
@@ -45,7 +50,7 @@ function buildPolicyRules(
 // eslint-disable-next-line react-refresh/only-export-components
 export function checkPasswordPolicy(
   password: string,
-  minLength = 12,
+  minLength = LOWEST_MINIMUM,
   requireComplexity = true,
 ): boolean {
   return buildPolicyRules(minLength, requireComplexity).every((rule) =>
@@ -55,10 +60,17 @@ export function checkPasswordPolicy(
 
 export function PasswordPolicyChecker({
   password,
-  minLength = 12,
+  minLength,
   requireComplexity = true,
 }: PasswordPolicyCheckerProps) {
-  const rules = buildPolicyRules(minLength, requireComplexity);
+  const rules =
+    minLength === undefined
+      ? buildPolicyRules(
+          LOWEST_MINIMUM,
+          requireComplexity,
+          "At least 15 characters (12 where multi-factor sign-in is required)",
+        )
+      : buildPolicyRules(minLength, requireComplexity);
   return (
     <ul className="space-y-1.5" aria-label="Password requirements">
       {rules.map((rule) => {

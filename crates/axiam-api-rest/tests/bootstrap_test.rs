@@ -355,6 +355,38 @@ async fn bootstrap_gate_refusals_do_not_reveal_the_email_restriction() {
     );
 }
 
+/// TA-31 (M-14): the first administrator's password has at least 15
+/// characters, as nothing enforces MFA yet.
+#[actix_rt::test]
+async fn bootstrap_refuses_a_password_of_14_characters() {
+    let _guard = env_guard().await;
+    // SAFETY: serialized via env_lock.
+    unsafe {
+        std::env::remove_var("AXIAM_BOOTSTRAP_ADMIN_EMAIL");
+    }
+    let db = setup_empty_db().await;
+    let token = first_boot_token(&db).await;
+    let auth = test_auth_config();
+    let authz = make_authz(&db);
+    let app = test_app!(db.clone(), auth, authz);
+    let mut statuses = Vec::new();
+    for password in ["Fourteen-Char1", "Fifteen-Chars1x"] {
+        let req = test::TestRequest::post()
+            .uri("/api/v1/admin/bootstrap")
+            .peer_addr(TEST_PEER.parse().unwrap())
+            .set_json(serde_json::json!({
+                "organization_name": "Floor Org",
+                "email": "floor@example.com",
+                "username": "flooradmin",
+                "password": password,
+                "setup_token": token,
+            }))
+            .to_request();
+        statuses.push(test::call_service(&app, req).await.status().as_u16());
+    }
+    assert_eq!(statuses, [400, 201]);
+}
+
 /// SA-01 (C1): with no email gate, a valid token alone still bootstraps.
 #[actix_rt::test]
 async fn bootstrap_valid_token_without_email_gate_succeeds() {

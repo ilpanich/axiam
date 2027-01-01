@@ -14,7 +14,7 @@ vi.mock("react-router", async (importOriginal) => {
 import { BootstrapPage } from "./BootstrapPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 
-const STRONG_PASSWORD = "StrongPass1!";
+const STRONG_PASSWORD = "StrongPassword1!";
 
 // Typing the organization name auto-derives the org slug ("Acme Corp" ->
 // "acme-corp"). No tenant fields: bootstrap no longer creates one.

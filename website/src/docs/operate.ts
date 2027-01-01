@@ -595,7 +595,7 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "table",
         headers: ["Field", "Meaning"],
         rows: [
-          ["min_length", "Minimum password length."],
+          ["min_length", "Minimum password length. Without enforced MFA, at least 15 applies to new passwords."],
           ["require_uppercase", "Require at least one uppercase character."],
           ["require_lowercase", "Require at least one lowercase character."],
           ["require_digits", "Require at least one digit."],

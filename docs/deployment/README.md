@@ -2353,7 +2353,7 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Sessions and OAuth2.** Deleting an organization needs a console sign-in (`403` otherwise). gRPC `GetUser` and
   `ReactorAdminService` refuse a user token narrowed to `axiam:m2m`. A self-registered application asks for
   consent once more when it names a `resource`; consents on record keep covering requests without one. Synced
-  passkeys report `amr` `swk`. The bootstrap password must meet the default policy (12 characters, upper case,
+  passkeys report `amr` `swk`. The bootstrap password must meet the default policy (15 characters, upper case,
   lower case, digit). **Act** if a script deletes organizations or calls those gRPC methods with such a token
   (use a console sign-in or a service account), if a relying party requires `amr` `hwk` for a passkey, if a
   provider's `allowed_algorithms` holds a misspelt name (the next update of that field must correct it), if
@@ -2457,6 +2457,16 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Vault seeder.** `just vault-seed` writes nothing when nothing is missing, and stops where the latest
   version of the secret was deleted instead of minting new keys. **Act** if a script relied on `vault kv
   delete` followed by a re-seed to reset a test deployment: use `vault kv metadata delete`.
+- **Password rules.** A new password needs at least 15 characters wherever the tenant does not enforce MFA
+  (`mfa_enforced`); a stored `min_length` below that counts as 15 there, a higher one stays, and nothing is
+  rewritten. Passwords already set keep signing in. Administrator creates, SCIM writes and bootstrap now follow
+  the tenant's whole policy. 100 failed password attempts in a row disable the password: passkeys, provider
+  sign-in and the password reset keep working, `/unlock` re-enables the password, the audit log gets
+  `login.password_disabled` and `account_locked` rules fire. Setting `Locked` accounts to another status needs
+  `users:admin`. **Act** if a script, provisioning system or bootstrap sets passwords shorter than 15, and make
+  sure administrators have a passkey, or working mail and a verified address (the reset needs both). For a sole
+  administrator with neither, see [the administrator guide](../admin/README.md#password-disabled-after-100-failed-attempts).
+
 
 ### Who vouches for an email address
 

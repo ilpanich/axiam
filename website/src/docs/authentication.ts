@@ -35,12 +35,16 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       { type: "h", id: "policy", text: "Password policy" },
       {
         type: "p",
-        text: "Complexity, history and breach-checking are policy, set as an organization baseline and tightened per tenant. The fields are `min_length`, `require_uppercase`, `require_lowercase`, `require_digits`, `require_symbols`, `password_history_count` (how many previous hashes a new password is checked against) and `hibp_check_enabled` (reject passwords appearing in known-breach corpora). See [Settings & policies](#/docs/settings).",
+        text: "Complexity, history and breach-checking are policy, set as an organization baseline and tightened per tenant. The fields are `min_length`, `require_uppercase`, `require_lowercase`, `require_digits`, `require_symbols`, `password_history_count` (how many previous hashes a new password is checked against) and `hibp_check_enabled` (reject passwords appearing in known-breach corpora). Where the tenant does not enforce MFA, a new password needs at least 15 characters whatever `min_length` says; passwords already set keep working. The policy applies to every write of a password, an administrator's and SCIM's included. See [Settings & policies](#/docs/settings).",
       },
       { type: "h", id: "lockout", text: "Lockout" },
       {
         type: "p",
         text: "Repeated failures lock an account with exponential backoff rather than a flat window: `max_failed_login_attempts` triggers a lock of `lockout_duration_secs`, multiplied by `lockout_backoff_multiplier` on each subsequent lock and clamped at `max_lockout_duration_secs`. An administrator holding `users:admin` can clear a lock early.",
+      },
+      {
+        type: "p",
+        text: "100 failed password attempts in a row, across lockouts, disable the password until it is reset or an administrator unlocks the account. Passkeys, a sign-in through a provider and the password reset keep working; the owner and the audit log are told. Directory accounts are not counted.",
       },
       {
         type: "p",

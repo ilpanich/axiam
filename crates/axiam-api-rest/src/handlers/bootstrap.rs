@@ -270,26 +270,40 @@ fn gate_refused() -> AxiamApiError {
 /// Serialises [`bootstrap`] within one process (step 2b).
 static BOOTSTRAP_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The complexity rules of the system-default password policy.
-fn check_baseline_password(password: &str) -> Result<(), AxiamApiError> {
+/// The system-default password policy, which the first administrator's password
+/// will live under: nothing enforces MFA yet, so M-14's minimum applies. There
+/// is no account and no history; an unreachable breach list does not block.
+async fn check_baseline_password<C: Connection + Clone>(
+    state: &AppState<C>,
+    password: &str,
+) -> Result<(), AxiamApiError> {
     let baseline = axiam_core::models::settings::system_defaults();
-    let violations = axiam_auth::policy::check_complexity(
+    let result = axiam_auth::policy::evaluate_password(
         password,
+        &state.auth_config.peppers(),
         &axiam_core::models::settings::PasswordPolicy {
-            min_length: baseline.min_length,
+            min_length: baseline
+                .min_length
+                .max(axiam_core::models::settings::MIN_PASSWORD_LENGTH_WITHOUT_MFA),
             require_uppercase: baseline.require_uppercase,
             require_lowercase: baseline.require_lowercase,
             require_digits: baseline.require_digits,
             require_symbols: baseline.require_symbols,
             password_history_count: 0,
-            hibp_check_enabled: false,
+            hibp_check_enabled: baseline.hibp_check_enabled,
         },
-    );
-    if violations.is_empty() {
+        Uuid::nil(),
+        Uuid::nil(),
+        &state.password_history_repo,
+        Some(&state.http_client),
+        state.hash_gate(),
+    )
+    .await?;
+    if result.is_ok() {
         return Ok(());
     }
     Err(AxiamApiError(AxiamError::Validation {
-        message: axiam_auth::policy::PolicyCheckResult { violations }.error_message(),
+        message: result.error_message(),
     }))
 }
 
@@ -381,9 +395,8 @@ pub async fn bootstrap<C: Connection + Clone>(
         }));
     }
     // H-005: the baseline written below (`system_defaults`) is what this
-    // password will live under. Checked locally only; the breach lookup would
-    // make first-run depend on an outbound request.
-    check_baseline_password(&req.password)?;
+    // password will live under.
+    check_baseline_password(&state, &req.password).await?;
     let org_slug = req
         .organization_slug
         .as_deref()

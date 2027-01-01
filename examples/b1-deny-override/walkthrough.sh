@@ -39,14 +39,14 @@ TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 # sitting next to a password is what a secret scanner reads as a credential
 # pair — which is exactly what this is, fixture or not.
 ADMIN_EMAIL="${E2E_TENANT_ADMIN_USERNAME:-tenant-admin}"
-ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-Test@Admin123!}}"
+ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}}"
 
 # A run-unique suffix so the script is safe to re-run against a stack that
 # already has a previous run's fixtures in it.
 RUN_ID="$(date +%s)-$$"
 TECH_USERNAME="fleet-tech-${RUN_ID}"
 TECH_EMAIL="fleet-tech-${RUN_ID}@example.invalid"
-TECH_PASSWORD="Fleet@Tech123!"
+TECH_PASSWORD="Fleet-Technician-Pass-4m8x"
 
 ADMIN_JAR="$(mktemp)"
 TECH_JAR="$(mktemp)"

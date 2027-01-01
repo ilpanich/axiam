@@ -34,6 +34,10 @@ pub struct PasswordPolicy {
     pub hibp_check_enabled: bool,
 }
 
+/// The shortest password a tenant that does not enforce MFA accepts for a new
+/// password (M-14, NIST SP 800-63B-4 §3.1.1.2).
+pub const MIN_PASSWORD_LENGTH_WITHOUT_MFA: u32 = 15;
+
 /// Multi-factor authentication policy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MfaPolicy {
@@ -1219,6 +1223,20 @@ pub struct SecuritySettings {
     pub oauth2: OAuth2Policy,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl SecuritySettings {
+    /// The rules a **new** password is judged by: the stored policy, with the
+    /// minimum length raised to [`MIN_PASSWORD_LENGTH_WITHOUT_MFA`] where MFA
+    /// is not enforced. A stricter stored value stays. Never asked of an
+    /// existing password.
+    pub fn password_policy(&self) -> PasswordPolicy {
+        let mut policy = self.password.clone();
+        if !self.mfa.mfa_enforced {
+            policy.min_length = policy.min_length.max(MIN_PASSWORD_LENGTH_WITHOUT_MFA);
+        }
+        policy
+    }
 }
 
 // -----------------------------------------------------------------------

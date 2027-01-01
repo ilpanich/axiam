@@ -572,7 +572,7 @@ export function TenantSecurityOverridePanel({
               <NumField
                 id="tso-min-length"
                 label="Minimum length"
-                hint="May be raised, not lowered."
+                hint="May be raised, not lowered. Without enforced MFA, new passwords need at least 15."
                 min={1}
                 value={form.min_length}
                 onChange={(v) => setField("min_length", v)}

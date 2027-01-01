@@ -32,11 +32,11 @@ AXIAM_URL="${AXIAM_URL:-http://localhost:8090}"
 ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 ADMIN_EMAIL="${E2E_TENANT_ADMIN_USERNAME:-tenant-admin}"
-ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-Test@Admin123!}}"
+ADMIN_PASSWORD="${E2E_TENANT_ADMIN_PASSWORD:-${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}}"
 # The organization-level super-admin scripts/e2e-bootstrap.sh seeds in the
 # organization's reserved scope. Used for the org-baseline step only.
 ORG_ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ORG_ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ORG_ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 MCP_PORT="${MCP_PORT:-8091}"
 MCP_HOST="127.0.0.1"
 MCP_RESOURCE="http://${MCP_HOST}:${MCP_PORT}/mcp"

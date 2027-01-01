@@ -648,6 +648,10 @@ export function SettingsPage() {
                     setField("min_length", Number(e.target.value))
                   }
                 />
+                <p className="text-xs text-muted-foreground">
+                  Without enforced MFA, new passwords need at least 15
+                  characters.
+                </p>
               </div>
 
               <ToggleField

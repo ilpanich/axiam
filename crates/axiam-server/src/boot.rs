@@ -3083,16 +3083,25 @@ where
     // A lockout is not visible in the request's own row, so it is written as a
     // row of its own, which the rules for `account_locked` match. The extra
     // seconds cover an exchange finished at the very end of its lifetime.
-    lockout_sink.bind(Arc::new(axiam_audit::AccountLockoutAudit::new(
-        axiam_audit::NotifyingAuditLog::new(
-            audit_repo.clone(),
-            notification_sink.clone(),
-            tenant_repo.clone(),
-            Arc::new(axiam_audit::NotifyEveryRow),
-        ),
-        user_repo.clone(),
-        std::time::Duration::from_secs(axiam_auth::opaque::SESSION_LIFETIME_SECS as u64 + 10),
-    )));
+    lockout_sink.bind(Arc::new(
+        axiam_audit::AccountLockoutAudit::new(
+            axiam_audit::NotifyingAuditLog::new(
+                audit_repo.clone(),
+                notification_sink.clone(),
+                tenant_repo.clone(),
+                Arc::new(axiam_audit::NotifyEveryRow),
+            ),
+            user_repo.clone(),
+            std::time::Duration::from_secs(axiam_auth::opaque::SESSION_LIFETIME_SECS as u64 + 10),
+        )
+        .with_owner_notice(Arc::new(
+            axiam_api_rest::handlers::password_notice::PasswordDisabledMail::new(
+                user_repo.clone(),
+                tenant_repo.clone(),
+                mail_outbound_publisher.clone(),
+            ),
+        )),
+    ));
 
     // G-6 / T23.6.2 (D-57) — outbound SCIM provisioning, the third kind of the
     // same dispatcher: one publisher channel (enqueue, and the consumer's

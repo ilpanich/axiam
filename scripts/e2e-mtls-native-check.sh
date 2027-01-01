@@ -64,7 +64,7 @@
 #   E2E_ORG_SLUG       default test-org
 #   E2E_TENANT_SLUG    default default
 #   E2E_ADMIN_EMAIL    default admin@axiam.dev
-#   E2E_ADMIN_PASSWORD default Test@Admin123!
+#   E2E_ADMIN_PASSWORD default E2e-Bootstrap-Pass-7f3k9q
 #   KEEP_SIDECAR=1     leave the sidecar running for inspection
 
 set -uo pipefail
@@ -74,7 +74,7 @@ TLS_PORT="${TLS_PORT:-9443}"
 ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 SIDECAR="axiam-server-mtls-probe"
 SRC_CONTAINER="${SRC_CONTAINER:-axiam-server}"
 

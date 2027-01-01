@@ -53,7 +53,7 @@ type TestDb = surrealdb::engine::local::Db;
 const ROOT_ISSUER: &str = "https://iam.example.com";
 
 fn generated(prefix: &str) -> String {
-    format!("{prefix}-{}", Uuid::new_v4().simple())
+    format!("{prefix}-Aa1-{}", Uuid::new_v4().simple())
 }
 
 fn auth_config() -> AuthConfig {

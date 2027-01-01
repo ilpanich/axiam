@@ -43,7 +43,7 @@ use uuid::Uuid;
 type TestDb = surrealdb::engine::local::Db;
 
 fn generated_secret(prefix: &str) -> String {
-    format!("{prefix}-{}", Uuid::new_v4().simple())
+    format!("{prefix}-Aa1-{}", Uuid::new_v4().simple())
 }
 
 fn test_auth_config() -> AuthConfig {

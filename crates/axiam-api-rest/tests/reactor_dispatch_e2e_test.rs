@@ -572,7 +572,7 @@ async fn user_pre_create_vetoes_and_normalizes_over_http() {
     let body = json!({
         "username": "bob",
         "email": "bob@example.com",
-        "password": "another-placeholder-password-12345",
+        "password": "Another-placeholder-password-12345",
     });
     let resp = test::call_service(
         &app,
@@ -587,7 +587,7 @@ async fn user_pre_create_vetoes_and_normalizes_over_http() {
         !reactor.calls()[0]
             .1
             .to_string()
-            .contains("another-placeholder-password"),
+            .contains("Another-placeholder-password"),
         "a reactor validating a profile is not handed the credential"
     );
 }
@@ -620,7 +620,7 @@ async fn user_pre_create_mutation_normalizes_the_stored_row() {
             .set_json(json!({
                 "username": "bob",
                 "email": "bob@example.com",
-                "password": "another-placeholder-password-12345",
+                "password": "Another-placeholder-password-12345",
             }))
             .to_request(),
     )

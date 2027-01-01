@@ -233,6 +233,26 @@ pub async fn record_failed_login<U: UserRepository>(
         .await
 }
 
+/// [`record_failed_login`] for a wrong **password**: it also counts toward the
+/// [limit of consecutive failures](axiam_core::models::user::PASSWORD_FAILURE_LIMIT).
+pub async fn record_failed_password<U: UserRepository>(
+    user_repo: &U,
+    policy: &LockoutPolicy,
+    tenant_id: Uuid,
+    user: &User,
+) -> AxiamResult<()> {
+    user_repo
+        .increment_failed_password_logins(
+            tenant_id,
+            user.id,
+            policy.max_failed_login_attempts,
+            policy.lockout_duration_secs as i64,
+            policy.lockout_backoff_multiplier,
+            policy.max_lockout_duration_secs as i64,
+        )
+        .await
+}
+
 /// [`record_failed_login`] for an attempt charged before its outcome is known,
 /// as an OPAQUE `login/start` is.
 pub async fn charge_attempt_in_advance<U: UserRepository>(
@@ -333,6 +353,7 @@ mod tests {
             failed_login_attempts: 0,
             last_failed_login_at: None,
             locked_until: None,
+            password_failures: 0,
             email_verified_at: None,
             email_provenance: None,
             deletion_pending: false,

@@ -7,7 +7,7 @@ pub mod middleware;
 pub mod notification;
 pub mod service;
 
-pub use account_lockout::{AccountLockoutAudit, NotifyEveryRow};
+pub use account_lockout::{AccountLockoutAudit, NotifyEveryRow, PasswordDisabledNotice};
 pub use dead_letter::{DEAD_LETTER_FILE_ENV, DeadLetterWriter};
 pub use loss::{RequestAuditLoss, RequestAuditLossSnapshot};
 pub use middleware::{

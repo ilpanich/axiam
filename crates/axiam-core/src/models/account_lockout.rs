@@ -22,6 +22,10 @@ use crate::models::ssf::Late;
 /// address change.
 pub const AUDIT_LOGIN_ACCOUNT_LOCKED_OUT: &str = "login.account_locked_out";
 
+/// Audit action: 100 consecutive failures have disabled an account's password
+/// until it is reset. Written once, with the account as actor and resource.
+pub const AUDIT_LOGIN_PASSWORD_DISABLED: &str = "login.password_disabled";
+
 /// One lockout, as the sink sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLockout {
@@ -42,6 +46,10 @@ pub struct AccountLockout {
 pub trait AccountLockoutSink: Send + Sync {
     /// The account has just been locked.
     fn locked_out(&self, lockout: AccountLockout);
+
+    /// The account's password has just been disabled. `charged_in_advance` as
+    /// in [`AccountLockout`]. The default drops the report.
+    fn password_disabled(&self, _tenant_id: Uuid, _user_id: Uuid, _charged_in_advance: bool) {}
 }
 
 /// Unbound, it drops the report.
@@ -49,6 +57,12 @@ impl AccountLockoutSink for Late<dyn AccountLockoutSink> {
     fn locked_out(&self, lockout: AccountLockout) {
         if let Some(inner) = self.get() {
             inner.locked_out(lockout);
+        }
+    }
+
+    fn password_disabled(&self, tenant_id: Uuid, user_id: Uuid, charged_in_advance: bool) {
+        if let Some(inner) = self.get() {
+            inner.password_disabled(tenant_id, user_id, charged_in_advance);
         }
     }
 }

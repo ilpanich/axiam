@@ -218,7 +218,7 @@ async fn create_user_returns_201() {
         .set_json(serde_json::json!({
             "username": "alice",
             "email": "alice@example.com",
-            "password": "securepass123"
+            "password": "Securepass-12345"
         }))
         .to_request();
 
@@ -249,7 +249,7 @@ async fn create_user_omits_sensitive_fields() {
         .set_json(serde_json::json!({
             "username": "bob",
             "email": "bob@example.com",
-            "password": "securepass123"
+            "password": "Securepass-12345"
         }))
         .to_request();
 
@@ -420,7 +420,7 @@ async fn delete_user_returns_204() {
         .set_json(serde_json::json!({
             "username": "to-delete",
             "email": "delete@example.com",
-            "password": "securepass123"
+            "password": "Securepass-12345"
         }))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -951,7 +951,7 @@ async fn create_user_waits_for_a_hash_permit() {
             .set_json(serde_json::json!({
                 "username": "alice",
                 "email": "alice@example.com",
-                "password": "securepass123"
+                "password": "Securepass-12345"
             }))
             .to_request()
     };

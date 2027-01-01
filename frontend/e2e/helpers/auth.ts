@@ -48,7 +48,7 @@ export async function loginAsAdmin(page: Page): Promise<void> {
   // next to a password literal is a credential pair to a secret scanner.
   const adminUsername =
     process.env["E2E_TENANT_ADMIN_USERNAME"] ?? "tenant-admin";
-  const adminPassword = process.env["E2E_ADMIN_PASSWORD"] ?? "Test@Admin123!";
+  const adminPassword = process.env["E2E_ADMIN_PASSWORD"] ?? "E2e-Bootstrap-Pass-7f3k9q";
 
   // Fast path: if a session already exists (shared storageState), navigating
   // home settles on an authenticated route rather than /login — nothing to do.
@@ -112,7 +112,7 @@ export async function loginAsAdmin(page: Page): Promise<void> {
 export async function loginAsOrgAdmin(page: Page): Promise<void> {
   const orgSlug = process.env["E2E_ORG_SLUG"] ?? "test-org";
   const adminUsername = process.env["E2E_ADMIN_USERNAME"] ?? "admin";
-  const adminPassword = process.env["E2E_ADMIN_PASSWORD"] ?? "Test@Admin123!";
+  const adminPassword = process.env["E2E_ADMIN_PASSWORD"] ?? "E2e-Bootstrap-Pass-7f3k9q";
 
   await page.goto("/login", { waitUntil: "networkidle", timeout: 45_000 });
   await page

@@ -2119,7 +2119,7 @@ pub async fn change_password<C: Connection + Clone>(
                 user.session_id,
                 &body.current_password,
                 &body.new_password,
-                &settings.password,
+                &settings.password_policy(),
                 &state.password_history_repo,
                 Some(&state.http_client),
                 enrolled,

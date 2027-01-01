@@ -46,7 +46,7 @@
 #   E2E_ADMIN_EMAIL   — organization-level super-admin email
 #                                          (default: admin@axiam.dev)
 #   E2E_ADMIN_PASSWORD — super-admin password
-#                                          (default: Test@Admin123!)
+#                                          (default: E2e-Bootstrap-Pass-7f3k9q)
 #   E2E_TENANT_ADMIN_EMAIL — tenant-level admin email
 #                                          (default: tenant-admin@axiam.dev)
 #   E2E_TENANT_ADMIN_USERNAME — tenant-level admin username
@@ -66,7 +66,7 @@ ORG_SLUG="${E2E_ORG_SLUG:-test-org}"
 TENANT_NAME="${E2E_TENANT_NAME:-E2E Default Tenant}"
 TENANT_SLUG="${E2E_TENANT_SLUG:-default}"
 ADMIN_EMAIL="${E2E_ADMIN_EMAIL:-admin@axiam.dev}"
-ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-Test@Admin123!}"
+ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-E2e-Bootstrap-Pass-7f3k9q}"
 TENANT_ADMIN_EMAIL="${E2E_TENANT_ADMIN_EMAIL:-tenant-admin@axiam.dev}"
 TENANT_ADMIN_USERNAME="${E2E_TENANT_ADMIN_USERNAME:-tenant-admin}"
 # Defaults to the super-admin's password rather than a literal of its own: one

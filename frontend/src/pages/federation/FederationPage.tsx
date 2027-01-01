@@ -98,6 +98,11 @@ function parseList(raw: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/** One URL per line; a comma may be part of one. */
+function parseUrlLines(raw: string): string[] {
+  return raw.split(/\s+/).filter((s) => s.length > 0);
+}
+
 /**
  * Whether a metadata URL points at an authority that publishes a **templated**
  * issuer.
@@ -177,6 +182,15 @@ interface ConfigFieldsProps {
   requirePkce: boolean;
   allowSha1Signatures: boolean;
   idpMetadataSigningCertPem: string;
+  idpEntityId: string;
+  /** One URL per line. */
+  extraAcsUrls: string;
+  enforceIdpIssuer: boolean;
+  /** The provider does not enforce yet, i.e. is from before 1.10.0. */
+  enforceIdpIssuerAvailable: boolean;
+  onIdpEntityIdChange: (v: string) => void;
+  onExtraAcsUrlsChange: (v: string) => void;
+  onEnforceIdpIssuerChange: (v: boolean) => void;
   // Handlers
   onProviderChange: (v: string) => void;
   onProviderKindChange: (v: ProviderKind) => void;
@@ -341,6 +355,8 @@ function ConfigFields(props: ConfigFieldsProps) {
     requirePkce,
     allowSha1Signatures,
     idpMetadataSigningCertPem,
+    idpEntityId,
+    extraAcsUrls,
     idPrefix,
     isEditMode = false,
     canOfferInheritance = false,
@@ -721,6 +737,49 @@ function ConfigFields(props: ConfigFieldsProps) {
         </div>
       )}
 
+      {isSaml && (
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-idp-entity-id`}>IdP entity ID</Label>
+          <Input
+            id={`${idPrefix}-idp-entity-id`}
+            value={idpEntityId}
+            onChange={(e) => props.onIdpEntityIdChange(e.target.value)}
+            autoComplete="off"
+          />
+          <p className="text-xs text-muted-foreground">
+            The Issuer a response has to carry, exactly. Left empty, it is taken
+            from the metadata at the next sign-in. A later change of the metadata
+            does not change it.
+          </p>
+        </div>
+      )}
+      {isSaml && props.enforceIdpIssuerAvailable && (
+        <ToggleField
+          id={`${idPrefix}-enforce-idp-issuer`}
+          label="Refuse responses from another issuer"
+          checked={props.enforceIdpIssuer}
+          onChange={props.onEnforceIdpIssuerChange}
+          description="For providers set up before 1.10.0, which only record a mismatch in the audit log. Check the entity ID first: this cannot be turned off again."
+        />
+      )}
+      {isSaml && (
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-extra-acs`}>Extra ACS URLs</Label>
+          <Textarea
+            id={`${idPrefix}-extra-acs`}
+            value={extraAcsUrls}
+            onChange={(e) => props.onExtraAcsUrlsChange(e.target.value)}
+            placeholder="https://app.example.com/saml/acs"
+            rows={2}
+            className="font-mono text-xs"
+          />
+          <p className="text-xs text-muted-foreground">
+            One per line, compared exactly. Only for applications that receive
+            the response of a signed-in account link themselves.
+          </p>
+        </div>
+      )}
+
       {/* #531: SHA-1 is refused since 1.0.0; this is the per-provider escape
           hatch, audited server-side when it is turned on. */}
       {isSaml && (
@@ -864,6 +923,11 @@ function useConfigFormState() {
   const [allowSha1Signatures, setAllowSha1Signatures] = useState(false);
   const [idpMetadataSigningCertPem, setIdpMetadataSigningCertPem] =
     useState("");
+  const [idpEntityId, setIdpEntityId] = useState("");
+  const [extraAcsUrls, setExtraAcsUrls] = useState("");
+  const [enforceIdpIssuer, setEnforceIdpIssuer] = useState(false);
+  const [enforceIdpIssuerAvailable, setEnforceIdpIssuerAvailable] =
+    useState(false);
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState("");
   const [tokenExchange, setTokenExchange] = useState<TokenExchangeTrust>(
@@ -935,6 +999,10 @@ function useConfigFormState() {
     setSharedCallbackUrlAvailable(false);
     setAllowSha1Signatures(false);
     setIdpMetadataSigningCertPem("");
+    setIdpEntityId("");
+    setExtraAcsUrls("");
+    setEnforceIdpIssuer(false);
+    setEnforceIdpIssuerAvailable(false);
     setEnabled(true);
     setError("");
     setTokenExchange(DEFAULT_TOKEN_EXCHANGE_TRUST);
@@ -981,6 +1049,10 @@ function useConfigFormState() {
     // A certificate is public, so unlike the client secret it is returned
     // and prefilled; emptying the field clears it.
     setIdpMetadataSigningCertPem(config.idp_metadata_signing_cert_pem ?? "");
+    setIdpEntityId(config.idp_entity_id ?? "");
+    setExtraAcsUrls((config.extra_acs_urls ?? []).join("\n"));
+    setEnforceIdpIssuer(false);
+    setEnforceIdpIssuerAvailable(config.enforce_idp_issuer === false);
     setEnabled(config.enabled);
     setError("");
     const trust = config.token_exchange ?? DEFAULT_TOKEN_EXCHANGE_TRUST;
@@ -1073,6 +1145,13 @@ function useConfigFormState() {
     setAllowSha1Signatures,
     idpMetadataSigningCertPem,
     setIdpMetadataSigningCertPem,
+    idpEntityId,
+    setIdpEntityId,
+    extraAcsUrls,
+    setExtraAcsUrls,
+    enforceIdpIssuer,
+    setEnforceIdpIssuer,
+    enforceIdpIssuerAvailable,
     enabled,
     setEnabled,
     error,
@@ -1132,6 +1211,13 @@ function configFieldProps(
     onSharedCallbackUrlChange: form.setSharedCallbackUrl,
     allowSha1Signatures: form.allowSha1Signatures,
     idpMetadataSigningCertPem: form.idpMetadataSigningCertPem,
+    idpEntityId: form.idpEntityId,
+    extraAcsUrls: form.extraAcsUrls,
+    enforceIdpIssuer: form.enforceIdpIssuer,
+    enforceIdpIssuerAvailable: form.enforceIdpIssuerAvailable,
+    onIdpEntityIdChange: form.setIdpEntityId,
+    onExtraAcsUrlsChange: form.setExtraAcsUrls,
+    onEnforceIdpIssuerChange: form.setEnforceIdpIssuer,
     onProviderChange: form.setProvider,
     onProviderKindChange: form.setProviderKind,
     onProviderSlugChange: form.setProviderSlug,
@@ -1285,6 +1371,10 @@ export function FederationPage() {
       payload.allow_sha1_signatures = createForm.allowSha1Signatures;
       const metadataCert = createForm.idpMetadataSigningCertPem.trim();
       if (metadataCert) payload.idp_metadata_signing_cert_pem = metadataCert;
+      const entityId = createForm.idpEntityId.trim();
+      if (entityId) payload.idp_entity_id = entityId;
+      const acsUrls = parseUrlLines(createForm.extraAcsUrls);
+      if (acsUrls.length > 0) payload.extra_acs_urls = acsUrls;
     }
     // Sent for every protocol but OAuth2, where the field is meaningless —
     // there is no signature to constrain.
@@ -1400,6 +1490,13 @@ export function FederationPage() {
       payload.allow_sha1_signatures = editForm.allowSha1Signatures;
       payload.idp_metadata_signing_cert_pem =
         editForm.idpMetadataSigningCertPem.trim() || null;
+      // Sent only when edited: emptying the field clears it.
+      const entityId = editForm.idpEntityId.trim();
+      if (entityId !== (editConfig.idp_entity_id ?? "")) {
+        payload.idp_entity_id = entityId || null;
+      }
+      payload.extra_acs_urls = parseUrlLines(editForm.extraAcsUrls);
+      if (editForm.enforceIdpIssuer) payload.enforce_idp_issuer = true;
     }
     if (editConfig.protocol !== "OAuth2") {
       payload.allowed_algorithms = parseList(editForm.allowedAlgorithms);

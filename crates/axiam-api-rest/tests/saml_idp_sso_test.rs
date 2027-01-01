@@ -961,6 +961,9 @@ async fn post_binding_signed_end_to_end_verified_by_axiam_own_sp() {
         manages_accounts: false,
         callback_url_mode: Default::default(),
         idp_metadata_signing_cert_pem: None,
+        idp_entity_id: None,
+        enforce_idp_issuer: false,
+        extra_acs_urls: Vec::new(),
     };
     let other_tenant = create_tenant(&w.db, w.org_id, "saml-sp-side").await;
     w.state

@@ -70,6 +70,7 @@ const NOT_PERSONAL: &[&str] = &[
     "federation_link_id",
     "filter_id",
     "filter_ids",
+    "idp_entity_id",
     "group_id",
     "invitation_id",
     "issuer_ca_id",

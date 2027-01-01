@@ -1814,6 +1814,15 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     struct StubConfigRepo;
     impl FederationConfigRepository for StubConfigRepo {
+        async fn set_idp_entity_id_if_unset(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
+
         async fn create(&self, _: CreateFederationConfig) -> AxiamResult<FederationConfig> {
             unimplemented!()
         }
@@ -2582,6 +2591,15 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     }
 
     impl FederationConfigRepository for ConfigRepoStub {
+        async fn set_idp_entity_id_if_unset(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
+
         async fn create(&self, _: CreateFederationConfig) -> AxiamResult<FederationConfig> {
             unimplemented!()
         }
@@ -2687,6 +2705,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             manages_accounts: false,
             callback_url_mode: Default::default(),
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            enforce_idp_issuer: false,
+            extra_acs_urls: Vec::new(),
         }
     }
 

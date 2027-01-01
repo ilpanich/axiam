@@ -171,6 +171,69 @@ describe("FederationPage", () => {
     );
   });
 
+  // ─── SAML: the IdP's entity ID and extra ACS URLs (V-06, V-05) ──────────────
+
+  const saml = {
+    ...configs[0],
+    id: "s1",
+    provider: "Corp",
+    provider_kind: "generic_saml",
+    protocol: "Saml",
+    metadata_url: "https://idp.example.com/metadata",
+    idp_entity_id: "https://idp.example.com",
+    enforce_idp_issuer: false,
+    extra_acs_urls: [],
+  };
+
+  it("edits an older SAML provider's entity ID and ACS URLs, and can start enforcing", async () => {
+    mockGets([saml]);
+    apiMock.put.mockResolvedValue(res(saml));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Corp" }));
+    const dialog = screen.getByRole("dialog");
+    const entityId = within(dialog).getByLabelText("IdP entity ID");
+    expect(entityId).toHaveValue("https://idp.example.com");
+    await userEvent.clear(entityId);
+    await userEvent.type(entityId, "urn:corp:idp");
+    await userEvent.type(
+      within(dialog).getByLabelText("Extra ACS URLs"),
+      "https://a.example.com/acs?x=1,2{enter}https://b.example.com/acs",
+    );
+    await userEvent.click(
+      within(dialog).getByLabelText("Refuse responses from another issuer"),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith(
+        "/api/v1/federation-configs/s1",
+        expect.objectContaining({
+          idp_entity_id: "urn:corp:idp",
+          extra_acs_urls: [
+            "https://a.example.com/acs?x=1,2",
+            "https://b.example.com/acs",
+          ],
+          enforce_idp_issuer: true,
+        }),
+      ),
+    );
+  });
+
+  it("offers no switch where the issuer is already enforced, and leaves the entity ID alone", async () => {
+    mockGets([{ ...saml, enforce_idp_issuer: true }]);
+    apiMock.put.mockResolvedValue(res(saml));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Corp" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).queryByLabelText("Refuse responses from another issuer"),
+    ).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalled());
+    const payload = apiMock.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("idp_entity_id");
+    expect(payload).not.toHaveProperty("enforce_idp_issuer");
+  });
+
   it("requires a provider before creating", async () => {
     apiMock.get.mockResolvedValue(res(configs));
     renderWithProviders(<FederationPage />);

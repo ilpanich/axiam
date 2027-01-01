@@ -1966,6 +1966,16 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   says, and one SMTP exchange is cut after 60 seconds
   ([Delivery and time limits](../admin/email-delivery.md#delivery-and-time-limits)). Mail order was never
   guaranteed and is less so now.
+- **SAML identity providers.** The signed-in link (`POST /api/v1/federation/saml/authn-request` and
+  `…/saml/acs`) now takes only the server's own ACS URL or one listed for the provider; another one gets
+  `400`. **Act** if an application of yours calls it with its own ACS URL: add that URL, spelled exactly as
+  the application sends it, to the provider's `extra_acs_urls` before or right after the upgrade. A response
+  whose `Issuer` is not the IdP's entity ID is refused for providers created from now on; existing ones
+  accept it and write `federation.saml_issuer_mismatch` (at most one row an hour per provider and kind), and
+  this is meant to last one release. **Act:** check `idp_entity_id` of each SAML provider (filled from the
+  metadata at its next sign-in), look for that row, then turn `enforce_idp_issuer` on. An assertion with
+  several audience restrictions is refused unless each names AXIAM
+  ([SAML identity providers](../admin/federation-providers.md#the-saml-identity-providers-entity-id)).
 - **Callback URLs of identity providers.** Every OIDC and OAuth2 provider now has a callback URL of its own,
   which ends in the provider's id. Existing providers keep the shared URL and keep working; new ones cannot use
   it. **Act:** move each existing provider

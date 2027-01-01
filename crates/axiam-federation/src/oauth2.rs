@@ -596,6 +596,9 @@ mod tests {
             manages_accounts: false,
             callback_url_mode: Default::default(),
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            enforce_idp_issuer: false,
+            extra_acs_urls: Vec::new(),
         }
     }
 

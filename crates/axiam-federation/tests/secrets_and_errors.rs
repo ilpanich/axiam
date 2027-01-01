@@ -273,6 +273,9 @@ fn make_config(plaintext: &str) -> FederationConfig {
         manages_accounts: false,
         callback_url_mode: Default::default(),
         idp_metadata_signing_cert_pem: None,
+        idp_entity_id: None,
+        enforce_idp_issuer: false,
+        extra_acs_urls: Vec::new(),
     }
 }
 
@@ -283,6 +286,10 @@ struct MockFedRepo {
 }
 
 impl FederationConfigRepository for MockFedRepo {
+    async fn set_idp_entity_id_if_unset(&self, _: Uuid, _: Uuid, _: &str) -> AxiamResult<()> {
+        Ok(())
+    }
+
     async fn create(&self, _i: CreateFederationConfig) -> AxiamResult<FederationConfig> {
         unimplemented!()
     }

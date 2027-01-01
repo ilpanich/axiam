@@ -1030,6 +1030,8 @@ async fn seed_config_row(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
             allow_sha1_signatures: None,
             manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            extra_acs_urls: None,
         })
         .await
         .unwrap()
@@ -2907,6 +2909,11 @@ async fn p23w3_07_a_cached_sign_in_fetches_once_and_a_moved_sso_host_is_audited(
             .expect("rows")
     };
 
+    // V-05: an application's own ACS URL has to be listed by the operator.
+    let listed = serde_json::json!({ "extra_acs_urls": ["https://axiam.example.com/acs"] });
+    let resp = test::call_service(&app, edit(listed)).await;
+    assert_eq!(resp.status().as_u16(), 200);
+
     // Two sign-ins, one fetch.
     for _ in 0..2 {
         let resp = test::call_service(&app, sign_in()).await;
@@ -4139,4 +4146,78 @@ async fn a_provider_is_never_stored_without_its_secret() {
         "a provider was left without its secret (create answered {status})"
     );
     assert_eq!(status, 201, "creating a provider takes one write");
+}
+
+/// V-06 / V-05 (TA-10): a new SAML provider refuses a wrong issuer; an older
+/// one can be switched to that and not back; both fields are validated, and a
+/// change of the entity ID is audited as a change of the identity source.
+#[actix_rt::test]
+async fn saml_entity_id_and_extra_acs_urls_are_validated_and_audited() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    let put = |id: &str, body: serde_json::Value| {
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/federation-configs/{id}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(body)
+            .to_request()
+    };
+
+    let saml = create_saml_config(&app, &token).await;
+    assert_eq!(saml["enforce_idp_issuer"], true);
+    assert_eq!(saml["idp_entity_id"], serde_json::Value::Null);
+    assert_eq!(saml["extra_acs_urls"], serde_json::json!([]));
+    let id = saml["id"].as_str().unwrap().to_owned();
+
+    for body in [
+        serde_json::json!({ "enforce_idp_issuer": false }),
+        serde_json::json!({ "idp_entity_id": "" }),
+        serde_json::json!({ "idp_entity_id": " https://idp.example.com" }),
+        serde_json::json!({ "extra_acs_urls": ["http://app.example.com/acs"] }),
+        serde_json::json!({ "extra_acs_urls": ["https://app.example.com/acs#x"] }),
+    ] {
+        let resp = test::call_service(&app, put(&id, body.clone())).await;
+        assert_eq!(resp.status().as_u16(), 400, "{body}");
+    }
+
+    // As a row from before 1.10.0.
+    db.query("UPDATE federation_config SET enforce_idp_issuer = NONE")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let resp = test::call_service(
+        &app,
+        put(
+            &id,
+            serde_json::json!({
+                "enforce_idp_issuer": true,
+                "idp_entity_id": "urn:example:idp",
+                "extra_acs_urls": ["https://app.example.com/acs"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(body["enforce_idp_issuer"], true);
+    assert_eq!(body["idp_entity_id"], "urn:example:idp");
+    assert_eq!(
+        body["extra_acs_urls"],
+        serde_json::json!(["https://app.example.com/acs"])
+    );
+    let rows = db
+        .query("SELECT * FROM audit_log WHERE action = 'federation.identity_source_changed'")
+        .await
+        .unwrap()
+        .take::<Vec<serde_json::Value>>(0)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["metadata"]["changed"][0], "idp_entity_id");
 }

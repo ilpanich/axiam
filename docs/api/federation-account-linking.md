@@ -316,6 +316,9 @@ the organization, as at sign-in; any other is a `404`.
 `POST /api/v1/federation/saml/authn-request` (console sign-in;
 `current_password` required, as for `start`) builds an AuthnRequest with
 `ForceAuthn` and records its ID for the caller, single use, ten minutes.
+`acs_url` is the server's own SAML ACS URL or, exactly, one of the provider's
+`extra_acs_urls`; any other is a `400`, before the password is checked. A
+response with a transient `NameID` is a `400` and links nothing.
 `POST /api/v1/federation/saml/acs` (console sign-in) accepts only a response
 answering such a request of the caller's (`401` otherwise, and a request
 presented by another account is spent), verifies it in full against that

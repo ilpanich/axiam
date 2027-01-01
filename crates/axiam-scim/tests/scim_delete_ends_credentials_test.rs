@@ -377,6 +377,8 @@ async fn n14_a_scim_delete_ends_every_credential_of_the_account() {
             allow_sha1_signatures: None,
             manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            extra_acs_urls: None,
         })
         .await
         .unwrap();

@@ -71,6 +71,11 @@ struct FederationConfigRow {
     callback_url_mode: Option<String>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
+    // V-06 / V-05 (schema v160) — absent on an older row: no stored entity
+    // ID, a wrong issuer only reported, no extra ACS URL.
+    idp_entity_id: Option<String>,
+    enforce_idp_issuer: Option<bool>,
+    extra_acs_urls: Option<Vec<String>>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
     // which hydrates to `NativeLoginTrust::default()` (disabled).
     native_login_enabled: Option<bool>,
@@ -131,6 +136,11 @@ struct FederationConfigRowWithId {
     callback_url_mode: Option<String>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
+    // V-06 / V-05 (schema v160) — absent on an older row: no stored entity
+    // ID, a wrong issuer only reported, no extra ACS URL.
+    idp_entity_id: Option<String>,
+    enforce_idp_issuer: Option<bool>,
+    extra_acs_urls: Option<Vec<String>>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
     // which hydrates to `NativeLoginTrust::default()` (disabled).
     native_login_enabled: Option<bool>,
@@ -191,6 +201,11 @@ struct FederationConfigListRow {
     callback_url_mode: Option<String>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
+    // V-06 / V-05 (schema v160) — absent on an older row: no stored entity
+    // ID, a wrong issuer only reported, no extra ACS URL.
+    idp_entity_id: Option<String>,
+    enforce_idp_issuer: Option<bool>,
+    extra_acs_urls: Option<Vec<String>>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
     // which hydrates to `NativeLoginTrust::default()` (disabled).
     native_login_enabled: Option<bool>,
@@ -435,6 +450,9 @@ impl FederationConfigRow {
             manages_accounts: self.manages_accounts.unwrap_or(false),
             callback_url_mode: CallbackUrlMode::from_stored(self.callback_url_mode.as_deref()),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
+            idp_entity_id: self.idp_entity_id,
+            enforce_idp_issuer: self.enforce_idp_issuer.unwrap_or(false),
+            extra_acs_urls: self.extra_acs_urls.unwrap_or_default(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -513,6 +531,9 @@ impl FederationConfigListRow {
             manages_accounts: self.manages_accounts.unwrap_or(false),
             callback_url_mode: CallbackUrlMode::from_stored(self.callback_url_mode.as_deref()),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
+            idp_entity_id: self.idp_entity_id,
+            enforce_idp_issuer: self.enforce_idp_issuer.unwrap_or(false),
+            extra_acs_urls: self.extra_acs_urls.unwrap_or_default(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -587,6 +608,9 @@ impl FederationConfigRowWithId {
             manages_accounts: self.manages_accounts.unwrap_or(false),
             callback_url_mode: CallbackUrlMode::from_stored(self.callback_url_mode.as_deref()),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
+            idp_entity_id: self.idp_entity_id,
+            enforce_idp_issuer: self.enforce_idp_issuer.unwrap_or(false),
+            extra_acs_urls: self.extra_acs_urls.unwrap_or_default(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -663,7 +687,7 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
              token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
              apple_team_id, apple_key_id, require_pkce, button_icon, \
              allow_sha1_signatures, manages_accounts, callback_url_mode, \
-             idp_metadata_signing_cert_pem, \
+             idp_metadata_signing_cert_pem, idp_entity_id, enforce_idp_issuer, extra_acs_urls, \
              native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
              FROM federation_config \
@@ -760,6 +784,8 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  manages_accounts = $manages_accounts, \
                  callback_url_mode = $callback_url_mode, \
                  idp_metadata_signing_cert_pem = $idp_metadata_signing_cert_pem, \
+                 idp_entity_id = $idp_entity_id, enforce_idp_issuer = $enforce_idp_issuer, \
+                 extra_acs_urls = $extra_acs_urls, \
                  native_login_enabled = $nl_enabled, \
                  native_login_client_ids = $nl_client_ids, \
                  native_login_max_token_age_secs = $nl_max_age, \
@@ -817,6 +843,10 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                 "idp_metadata_signing_cert_pem",
                 input.idp_metadata_signing_cert_pem,
             ))
+            .bind(("idp_entity_id", input.idp_entity_id))
+            // Every provider created since 1.10.0 refuses a wrong issuer.
+            .bind(("enforce_idp_issuer", true))
+            .bind(("extra_acs_urls", input.extra_acs_urls.unwrap_or_default()))
             .bind(("nl_enabled", native_login.enabled))
             .bind(("nl_client_ids", native_login.client_ids))
             .bind(("nl_max_age", native_login.max_token_age_secs))
@@ -1084,6 +1114,20 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             "idp_metadata_signing_cert_pem",
             &input.idp_metadata_signing_cert_pem,
         );
+        set_nullable(
+            &mut set_clauses,
+            &mut binds,
+            "idp_entity_id",
+            &input.idp_entity_id,
+        );
+        if let Some(v) = input.enforce_idp_issuer {
+            set_clauses.push("enforce_idp_issuer = $enforce_idp_issuer".into());
+            binds.push(("enforce_idp_issuer".into(), serde_json::json!(v)));
+        }
+        if let Some(ref urls) = input.extra_acs_urls {
+            set_clauses.push("extra_acs_urls = $extra_acs_urls".into());
+            binds.push(("extra_acs_urls".into(), serde_json::json!(urls)));
+        }
 
         let sql = format!(
             "UPDATE type::record('federation_config', $id) SET {} \
@@ -1108,6 +1152,29 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
         let rows: Vec<FederationConfigRow> = result.take(0).map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "federation_config", &id.to_string())?;
         row.try_into_entry(id).map_err(Into::into)
+    }
+
+    async fn set_idp_entity_id_if_unset(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        entity_id: &str,
+    ) -> AxiamResult<()> {
+        self.db
+            .current()
+            .query(
+                "UPDATE type::record('federation_config', $id) \
+                 SET idp_entity_id = $idp_entity_id \
+                 WHERE tenant_id = $tenant_id AND idp_entity_id = NONE",
+            )
+            .bind(("id", id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("idp_entity_id", entity_id.to_owned()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        Ok(())
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
@@ -1155,7 +1222,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
              allow_sha1_signatures, manages_accounts, callback_url_mode, \
-             idp_metadata_signing_cert_pem, \
+             idp_metadata_signing_cert_pem, idp_entity_id, enforce_idp_issuer, extra_acs_urls, \
              native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \
@@ -1205,7 +1272,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
              allow_sha1_signatures, manages_accounts, callback_url_mode, \
-             idp_metadata_signing_cert_pem, \
+             idp_metadata_signing_cert_pem, idp_entity_id, enforce_idp_issuer, extra_acs_urls, \
              native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \

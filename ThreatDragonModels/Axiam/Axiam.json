@@ -349,6 +349,17 @@
                   "mitigation": "Assertions are signature-verified against pinned IdP keys; JWKS and discovery documents are fetched only through the SSRF-guarded resolve-and-pin helper; attribute-to-role mapping is explicit and tenant-scoped. Federation is a deliberate trust delegation \u2014 the tenant owner accepts the IdP as an authority.",
                   "modelType": "STRIDE",
                   "number": 5
+                },
+                {
+                  "id": "c7a1f0d4-2b9e-5c63-9a58-7f3e1d0b6a21",
+                  "title": "A SAML assertion of another identity provider entity, or one delivered elsewhere, is accepted",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Spoofing",
+                  "description": "One signing key can serve several identity provider entities, as with a multi-tenant SaaS IdP, so a valid signature does not say which entity asserted a subject: its administrator can name any NameID for this service provider. A signed-in account link also took its Assertion Consumer Service URL from the caller, so an assertion another person's sign-in produced could be received there and linked to the caller's account.",
+                  "mitigation": "Mitigated 2027-01-01 (third security audit, `claude_dev/security-audit-2026-12-31.md`, V-06 and V-05). The entity ID is stored per provider (`idp_entity_id`, from the metadata or the operator). After the signature has verified, and before the replay row is written, the `Issuer` of the signed assertion, and of the response when present, must equal it exactly; all ACS doors share the check. A later change of the metadata is audited and not applied. Every `AudienceRestriction` must name the service provider, and a transient NameID is not linked. The signed-in link accepts only the server's own ACS URL or one of the provider's `extra_acs_urls`, compared exactly, before the step-up. Residual: a provider created before 1.10.0 only logs and audits a wrong issuer until `enforce_idp_issuer` is turned on, and an unsigned metadata document decides the first stored value.",
+                  "modelType": "STRIDE",
+                  "number": 596
                 }
               ]
             }

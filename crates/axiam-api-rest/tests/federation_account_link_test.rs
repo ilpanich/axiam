@@ -1510,6 +1510,38 @@ mod saml_link {
     /// The fixture's `NameID`.
     const FIXTURE_NAME_ID: &str = "user@example.com";
 
+    /// Re-sign `scd_valid_response.xml` with a test key: `(response_xml,
+    /// signing_cert_pem)`. `edit` changes the fixture before it is signed;
+    /// `after` changes the unsigned `<Response>` part.
+    fn resigned(
+        edit: &dyn Fn(String) -> String,
+        after: &dyn Fn(String) -> String,
+    ) -> (String, String) {
+        use axiam_federation::saml_idp::test_support::{Material, rsa_material, sign_document};
+        static M: std::sync::OnceLock<Material> = std::sync::OnceLock::new();
+        let key = M.get_or_init(|| rsa_material(2048, "re-signed test IdP", 2));
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../axiam-federation/tests/fixtures/saml/scd_valid_response.xml"),
+        )
+        .unwrap();
+        let cert =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &key.cert_der);
+        let mut template = source;
+        for (tag, value) in [
+            ("ds:DigestValue", ""),
+            ("ds:SignatureValue", ""),
+            ("ds:X509Certificate", cert.as_str()),
+        ] {
+            let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+            let a = template.find(&open).unwrap() + open.len();
+            let b = template.find(&close).unwrap();
+            template.replace_range(a..b, value);
+        }
+        let signed = sign_document(&edit(template), &key.pkcs8_der);
+        (after(signed), key.cert_pem.clone())
+    }
+
     fn fixture(name: &str) -> String {
         let p = std::path::Path::new(FIXTURES_DIR).join(name);
         std::fs::read_to_string(&p)
@@ -1529,8 +1561,9 @@ mod saml_link {
              client_secret = '', attribute_map = {}, enabled = $enabled, \
              allow_tenant_inheritance = $inheritable, \
              allowed_algorithms = ['RS256'], idp_signing_cert_pem = $cert, \
-             created_at = time::now(), updated_at = time::now()",
+             extra_acs_urls = [$acs], created_at = time::now(), updated_at = time::now()",
         )
+        .bind(("acs", FIXTURE_ACS_URL))
         .bind(("id", config_id.to_string()))
         .bind(("tenant_id", tenant_id.to_string()))
         .bind(("enabled", enabled))
@@ -1800,6 +1833,174 @@ mod saml_link {
             )
             .await;
         assert_eq!(rows, 1, "the request is recorded for the caller");
+    }
+
+    /// N-027: a link to a transient NameID would never be found again.
+    #[actix_rt::test]
+    async fn a_transient_name_id_is_not_linked() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        issued_for(&w, alice, config_id).await;
+        let (xml, cert) = resigned(
+            &|t| t.replace("nameid-format:persistent", "nameid-format:transient"),
+            &|s| s,
+        );
+        set_idp_cert(&w, config_id, cert).await;
+        let app = app!(w);
+        let (status, body, _) = call(
+            &app,
+            req(
+                "POST",
+                "/api/v1/federation/saml/acs",
+                &token,
+                "",
+                Some(json!({
+                    "config_id": config_id,
+                    "saml_response": STANDARD.encode(xml),
+                    "acs_url": FIXTURE_ACS_URL,
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(w.links_of(alice).await, 0);
+    }
+
+    async fn set_idp_cert(w: &World, config_id: Uuid, cert: String) {
+        w.db.query(
+            "UPDATE type::record('federation_config', $id) SET idp_signing_cert_pem = $cert",
+        )
+        .bind(("id", config_id.to_string()))
+        .bind(("cert", cert))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    }
+
+    /// V-05: an ACS URL of the caller's choice would let somebody else's
+    /// assertion reach the caller. Refused before the password is looked at.
+    #[actix_rt::test]
+    async fn a_caller_chosen_acs_url_is_refused_before_the_step_up() {
+        let mut w = world().await;
+        w.auth.oauth2_issuer_url = "https://iam.example.com".into();
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        let fetcher = metadata_fetcher();
+        let app = app!(
+            w,
+            Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+            move |state: &mut AppState<TestDb>| {
+                state.federation.saml_federation_service = state
+                    .federation
+                    .saml_federation_service
+                    .clone()
+                    .with_metadata_fetcher(fetcher.clone());
+            }
+        );
+        let authn = |acs_url: &str, password: &str| {
+            req(
+                "POST",
+                "/api/v1/federation/saml/authn-request",
+                &token,
+                "",
+                Some(json!({
+                    "config_id": config_id,
+                    "acs_url": acs_url,
+                    "current_password": password,
+                })),
+            )
+        };
+        for acs_url in [
+            "https://attacker.example.test/acs",
+            // Exact comparison: neither a prefix nor another spelling.
+            "https://sp.example.com/api/v1/federation/saml/acs/",
+            "https://SP.example.com/api/v1/federation/saml/acs",
+        ] {
+            let (status, body, _) = call(&app, authn(acs_url, "wrong")).await;
+            assert_eq!(status, 400, "{acs_url}: {body}");
+        }
+        assert_eq!(w.count(SAML_LINK_ROWS, alice).await, 0);
+        // The server's own ACS URL needs no entry.
+        let own = "https://iam.example.com/api/v1/auth/federation/saml/acs/form";
+        let (status, body, _) = call(&app, authn(own, fixture_password())).await;
+        assert_eq!(status, 200, "{body}");
+        // The entity ID was taken from the metadata that request fetched.
+        let stored = w
+            .count(
+                "SELECT id FROM federation_config WHERE $user_id != NONE \
+                 AND idp_entity_id = 'https://idp.example.com/metadata'",
+                Uuid::nil(),
+            )
+            .await;
+        assert_eq!(stored, 1);
+        // A row from before the upgrade, or a URL taken off the list since.
+        w.db.query("UPDATE federation_config SET extra_acs_urls = []")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        issued_for(&w, alice, config_id).await;
+        let (status, body, _) = call(&app, acs(&token, config_id)).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(w.links_of(alice).await, 0);
+    }
+
+    const SAML_LINK_ROWS: &str = "SELECT state FROM federation_login_state \
+        WHERE link_user_id = $user_id AND string::starts_with(state, 'saml-link:')";
+
+    /// P-3: a provider from before 1.10.0 still links on a wrong issuer, and
+    /// one audit row says so however often it happens.
+    #[actix_rt::test]
+    async fn an_older_providers_wrong_issuer_is_audited_once() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        w.db.query(
+            "UPDATE type::record('federation_config', $id) SET idp_entity_id = 'https://other'",
+        )
+        .bind(("id", config_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let app = app!(w);
+        for n in 1..=2 {
+            let (xml, cert) = resigned(
+                &|t| t.replace("scd-valid-1", &format!("scd-valid-{n}")),
+                &|s| s,
+            );
+            set_idp_cert(&w, config_id, cert).await;
+            issued_for(&w, alice, config_id).await;
+            let (status, body, _) = call(
+                &app,
+                req(
+                    "POST",
+                    "/api/v1/federation/saml/acs",
+                    &token,
+                    "",
+                    Some(json!({
+                        "config_id": config_id,
+                        "saml_response": STANDARD.encode(xml),
+                        "acs_url": FIXTURE_ACS_URL,
+                    })),
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+        }
+        let rows = w
+            .count(
+                "SELECT action FROM audit_log \
+                 WHERE action = 'federation.saml_issuer_mismatch' AND $user_id != NONE",
+                Uuid::nil(),
+            )
+            .await;
+        assert_eq!(rows, 1);
     }
 
     /// The tenant that holds what `org_id` shares with its tenants.

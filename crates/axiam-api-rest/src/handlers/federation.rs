@@ -81,6 +81,9 @@ pub const AUDIT_SHARED_CALLBACK_URL_CHANGED: &str = "federation.shared_callback_
 /// N-071: a change of where a provider's subjects come from. Links are keyed by
 /// configuration and subject, so it can give an existing link to somebody else.
 pub const AUDIT_IDENTITY_SOURCE_CHANGED: &str = "federation.identity_source_changed";
+/// V-06: a SAML response named another issuer than the provider's IdP entity
+/// ID, or there is none to compare with.
+pub const AUDIT_SAML_ISSUER_MISMATCH: &str = "federation.saml_issuer_mismatch";
 
 // ---------------------------------------------------------------------------
 // Request / response DTOs
@@ -362,6 +365,15 @@ pub struct CreateFederationConfigRequest {
     /// its `EntityDescriptor` root that verifies against it, or no sign-in
     /// starts. Omitted: the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
+    /// SAML only: the IdP's entity ID, which the `Issuer` of its responses has
+    /// to equal. Omitted, it is taken from the metadata at the first sign-in.
+    #[serde(default)]
+    pub idp_entity_id: Option<String>,
+    /// SAML only: Assertion Consumer Service URLs outside AXIAM that the
+    /// signed-in link (`/api/v1/federation/saml/authn-request`) may use,
+    /// compared exactly. The server's own ACS URL needs no entry.
+    #[serde(default)]
+    pub extra_acs_urls: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -454,6 +466,18 @@ pub struct UpdateFederationConfigRequest {
     #[serde(default, deserialize_with = "super::directory::double_option")]
     #[schema(value_type = Option<String>, nullable)]
     pub idp_metadata_signing_cert_pem: Option<Option<String>>,
+    /// SAML only: the IdP's entity ID. Explicit `null` clears it, and the next
+    /// fetch of the metadata fills it again; omitted leaves it. A change is
+    /// audited (`federation.identity_source_changed`).
+    #[serde(default, deserialize_with = "super::directory::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub idp_entity_id: Option<Option<String>>,
+    /// SAML only: `true` refuses responses with another issuer than
+    /// `idp_entity_id`, for a provider from before 1.10.0. It cannot be turned
+    /// off again.
+    pub enforce_idp_issuer: Option<bool>,
+    /// SAML only: replaces the extra ACS URLs; see the create request.
+    pub extra_acs_urls: Option<Vec<String>>,
 }
 
 /// Federation config response -- omits client_secret.
@@ -528,6 +552,13 @@ pub struct FederationConfigResponse {
     /// SAML only: the certificate the IdP's metadata must be signed with
     /// (#530); `null` when the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
+    /// SAML only: the IdP's entity ID; `null` until the metadata was fetched.
+    pub idp_entity_id: Option<String>,
+    /// SAML only: whether a response with another issuer is refused. `false`
+    /// for a provider from before 1.10.0 until it is turned on.
+    pub enforce_idp_issuer: bool,
+    /// SAML only: the ACS URLs outside AXIAM the signed-in link may use.
+    pub extra_acs_urls: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -540,6 +571,7 @@ impl From<FederationConfig> for FederationConfigResponse {
         let mints_client_secret = c.mints_client_secret();
         let pkce_required = c.pkce_required();
         let has_callback_url = c.protocol != FederationProtocol::Saml;
+        let enforce_idp_issuer = c.protocol == FederationProtocol::Saml && c.enforce_idp_issuer;
         Self {
             id: c.id,
             tenant_id: c.tenant_id,
@@ -570,6 +602,9 @@ impl From<FederationConfig> for FederationConfigResponse {
             shared_callback_url: has_callback_url && c.callback_url_mode.is_shared(),
             shared_callback_url_available: has_callback_url && c.callback_url_mode.may_be_shared(),
             idp_metadata_signing_cert_pem: c.idp_metadata_signing_cert_pem.clone(),
+            idp_entity_id: c.idp_entity_id,
+            enforce_idp_issuer,
+            extra_acs_urls: c.extra_acs_urls,
             token_exchange: c.token_exchange.into(),
             native_login: c.native_login.into(),
             created_at: c.created_at,
@@ -1095,6 +1130,55 @@ async fn audit_manages_accounts<C: Connection + Clone>(
     }
 }
 
+/// V-06 / V-05: the two SAML fields, and the switch that only goes one way.
+fn validate_saml_identity_fields(
+    protocol: FederationProtocol,
+    idp_entity_id: Option<&str>,
+    extra_acs_urls: Option<&[String]>,
+) -> Result<(), AxiamApiError> {
+    let saml = protocol == FederationProtocol::Saml;
+    if let Some(id) = idp_entity_id {
+        if !saml {
+            return Err(validation_err(
+                "idp_entity_id is only supported for Saml providers",
+            ));
+        }
+        if id.is_empty()
+            || id.len() > axiam_core::models::federation::MAX_IDP_ENTITY_ID_BYTES
+            || id.trim() != id
+            || id.chars().any(char::is_control)
+        {
+            return Err(validation_err(
+                "idp_entity_id must be the entity ID exactly as the IdP writes it: not empty, \
+                 at most 1024 bytes, no surrounding space or control character",
+            ));
+        }
+    }
+    if let Some(urls) = extra_acs_urls.filter(|urls| !urls.is_empty()) {
+        if !saml {
+            return Err(validation_err(
+                "extra_acs_urls is only supported for Saml providers",
+            ));
+        }
+        if urls.len() > MAX_LIST_ENTRIES {
+            return Err(validation_err(format!(
+                "extra_acs_urls has {} entries; the maximum is {MAX_LIST_ENTRIES}",
+                urls.len()
+            )));
+        }
+        for url in urls {
+            if url.len() > 2048 || url.contains('#') || url.trim() != url {
+                return Err(validation_err(
+                    "extra_acs_urls entries must be at most 2048 bytes, without a fragment \
+                     or surrounding space",
+                ));
+            }
+            require_https_endpoint("extra_acs_urls", url)?;
+        }
+    }
+    Ok(())
+}
+
 /// The mode an update's `shared_callback_url` asks for, or `None` to leave it.
 ///
 /// Only a provider that used the shared URL may use it: one that never did has
@@ -1146,6 +1230,10 @@ fn identity_source_change(
                 serde_json::json!({ "old_host": host(before), "new_host": host(after) }),
             );
         }
+    }
+    // A first value taken from the metadata is not written by an update.
+    if old.idp_entity_id != new.idp_entity_id {
+        changed.push("idp_entity_id");
     }
     if old.client_id != new.client_id {
         changed.push("client_id");
@@ -1401,6 +1489,11 @@ pub async fn create<C: Connection + Clone>(
     validate_login_provider_fields(protocol, &login_fields)?;
     validate_allow_sha1(protocol, req.allow_sha1_signatures)?;
     validate_metadata_signing_cert(protocol, req.idp_metadata_signing_cert_pem.as_deref())?;
+    validate_saml_identity_fields(
+        protocol,
+        req.idp_entity_id.as_deref(),
+        req.extra_acs_urls.as_deref(),
+    )?;
 
     // The attribute map is validated now that something reads it. Before this
     // change it was stored unchecked and consulted by nothing, so a typo was
@@ -1490,6 +1583,8 @@ pub async fn create<C: Connection + Clone>(
             allow_sha1_signatures: req.allow_sha1_signatures,
             manages_accounts: req.manages_accounts,
             idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
+            idp_entity_id: req.idp_entity_id,
+            extra_acs_urls: req.extra_acs_urls,
         })
         .await?;
 
@@ -1737,6 +1832,22 @@ pub async fn update<C: Connection + Clone>(
     }
     validate_allow_sha1(existing.protocol, req.allow_sha1_signatures)?;
     let callback_url_mode = requested_callback_url_mode(&existing, req.shared_callback_url)?;
+    validate_saml_identity_fields(
+        existing.protocol,
+        req.idp_entity_id.as_ref().and_then(Option::as_deref),
+        req.extra_acs_urls.as_deref(),
+    )?;
+    match req.enforce_idp_issuer {
+        Some(true) if existing.protocol != FederationProtocol::Saml => {
+            return Err(validation_err(
+                "enforce_idp_issuer is only supported for Saml providers",
+            ));
+        }
+        Some(false) if existing.enforce_idp_issuer => {
+            return Err(validation_err("enforce_idp_issuer cannot be turned off"));
+        }
+        _ => {}
+    }
     validate_metadata_signing_cert(
         existing.protocol,
         req.idp_metadata_signing_cert_pem
@@ -1822,6 +1933,9 @@ pub async fn update<C: Connection + Clone>(
                 manages_accounts: req.manages_accounts,
                 callback_url_mode,
                 idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
+                idp_entity_id: req.idp_entity_id,
+                enforce_idp_issuer: req.enforce_idp_issuer,
+                extra_acs_urls: req.extra_acs_urls,
             },
         )
         .await?;
@@ -2273,12 +2387,99 @@ pub struct SamlMetadataQuery {
 // SAML SP Flow — Handlers
 // ---------------------------------------------------------------------------
 
+/// What the SAML verifier reports about an IdP's entity ID, as audit rows of
+/// the tenant that owns the provider. A metadata change is a change of where
+/// subjects come from, so it takes that action; it is reported, never applied.
+#[cfg(feature = "saml")]
+pub fn saml_issuer_reporter<C: Connection + Clone + 'static>(
+    audit_repo: axiam_db::SurrealAuditLogRepository<C>,
+) -> axiam_federation::saml::IdpIssuerReporter {
+    use axiam_federation::saml::IdpIssuerMismatch;
+
+    std::sync::Arc::new(move |finding| {
+        let audit_repo = audit_repo.clone();
+        Box::pin(async move {
+            let (action, reason) = match finding.mismatch {
+                IdpIssuerMismatch::NoStoredEntityId => {
+                    (AUDIT_SAML_ISSUER_MISMATCH, "no_stored_entity_id")
+                }
+                IdpIssuerMismatch::AssertionIssuer => {
+                    (AUDIT_SAML_ISSUER_MISMATCH, "assertion_issuer")
+                }
+                IdpIssuerMismatch::ResponseIssuer => {
+                    (AUDIT_SAML_ISSUER_MISMATCH, "response_issuer")
+                }
+                IdpIssuerMismatch::Metadata => (AUDIT_IDENTITY_SOURCE_CHANGED, "metadata"),
+            };
+            let mut metadata = serde_json::json!({
+                "federation_config_id": finding.config_id,
+                "reason": reason,
+                "refused": finding.refused,
+                "idp_entity_id": finding.stored,
+                "presented": finding.presented,
+            });
+            if finding.mismatch == IdpIssuerMismatch::Metadata {
+                metadata["changed"] = serde_json::json!(["idp_entity_id"]);
+                metadata["applied"] = serde_json::json!(false);
+            }
+            if let Err(error) = audit_repo
+                .append(CreateAuditLogEntry {
+                    tenant_id: finding.tenant_id,
+                    actor_id: Uuid::nil(),
+                    actor_type: ActorType::System,
+                    action: action.to_owned(),
+                    resource_id: Some(finding.config_id),
+                    outcome: if finding.refused {
+                        AuditOutcome::Failure
+                    } else {
+                        AuditOutcome::Success
+                    },
+                    ip_address: None,
+                    metadata: Some(metadata),
+                    organization_id: None,
+                })
+                .await
+            {
+                tracing::error!(
+                    tenant_id = %finding.tenant_id,
+                    config_id = %finding.config_id,
+                    %error,
+                    "a SAML issuer audit row could not be written"
+                );
+            }
+        })
+    })
+}
+
+/// V-05: where a signed-in link may have its response delivered — this
+/// server's ACS, or a URL the operator listed for the provider, compared
+/// exactly. A caller-chosen URL would let somebody else's assertion reach the
+/// caller and be linked to their account.
+#[cfg(feature = "saml")]
+fn require_admitted_acs_url<C: Connection + Clone>(
+    state: &AppState<C>,
+    config: &FederationConfig,
+    acs_url: &str,
+) -> Result<(), AxiamApiError> {
+    if config.extra_acs_urls.iter().any(|url| url == acs_url)
+        || super::federation_login::saml_acs_url(state).is_ok_and(|own| own == acs_url)
+    {
+        return Ok(());
+    }
+    Err(validation_err(
+        "acs_url is neither this server's SAML ACS URL nor one of the provider's extra_acs_urls",
+    ))
+}
+
 /// `POST /api/v1/federation/saml/authn-request`
 ///
 /// Builds a SAML AuthnRequest for the specified federation config, to link
 /// the identity the IdP asserts to the **caller's own** account (U-bundle
 /// review L5). Returns the SSO URL, encoded request, and binding type for the
 /// caller to initiate the redirect or POST to the IdP.
+///
+/// `acs_url` is this server's SAML ACS URL or one of the provider's
+/// `extra_acs_urls`; any other answers `400` before the step-up is checked.
 ///
 /// Console sign-in only (`403` for a token minted for an OAuth2 client), and
 /// the link step-up first. The request asks the IdP to authenticate the user
@@ -2315,6 +2516,17 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
+    let tenant_id = user.principal_tenant_id;
+    // H-138: as at sign-in, a provider inherited from the organization is the
+    // tenant's too. Its configuration lives in the tenant that owns it; the
+    // request is recorded for the caller's.
+    // A provider that does not resolve is answered after the step-up, as ever.
+    let resolved =
+        super::federation_account_links::resolve_config_for_link(&state, tenant_id, req.config_id)
+            .await;
+    if let Ok(resolved) = &resolved {
+        require_admitted_acs_url(&state, &resolved.config, &req.acs_url)?;
+    }
     super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
@@ -2323,14 +2535,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
         "link a sign-in provider",
     )
     .await?;
-    let tenant_id = user.principal_tenant_id;
-
-    // H-138: as at sign-in, a provider inherited from the organization is the
-    // tenant's too. Its configuration lives in the tenant that owns it; the
-    // request is recorded for the caller's.
-    let resolved =
-        super::federation_account_links::resolve_config_for_link(&state, tenant_id, req.config_id)
-            .await?;
+    let resolved = resolved?;
     let owner_tenant_id = resolved.config.tenant_id;
 
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
@@ -2459,6 +2664,8 @@ pub async fn saml_acs<C: Connection + Clone>(
     )
     .await?
     .config;
+    // Again: the list may have changed since the request was built.
+    require_admitted_acs_url(&state, &config, &acs_url)?;
     let verified = state
         .federation
         .saml_federation_service
@@ -2474,6 +2681,13 @@ pub async fn saml_acs<C: Connection + Clone>(
         )
         .await
         .map_err(AxiamError::from)?;
+    // N-027: as the link offer does. The next sign-in would bring another one.
+    if verified.transient_name_id {
+        return Err(validation_err(
+            "the provider sent a transient NameID, which cannot be linked; configure it to \
+             send a persistent one",
+        ));
+    }
     super::federation_login::require_fresh_upstream(
         &config,
         row.reauthenticate_after,

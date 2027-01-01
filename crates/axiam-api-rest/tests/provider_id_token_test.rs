@@ -209,6 +209,8 @@ async fn setup() -> Fixture {
         allow_sha1_signatures: None,
         manages_accounts: None,
         idp_metadata_signing_cert_pem: None,
+        idp_entity_id: None,
+        extra_acs_urls: None,
     };
     let configs = SurrealFederationConfigRepository::new(db.clone());
     let enabled = configs.create(provider(SLUG, true)).await.unwrap();

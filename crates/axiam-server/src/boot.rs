@@ -2071,7 +2071,10 @@ where
         std::time::Duration::from_secs(config.auth.hash_acquire_timeout_secs),
     ))
     // #877 (SA-13): as the OIDC service above.
-    .with_tenant_admission(Arc::new(tenant_repo.clone()));
+    .with_tenant_admission(Arc::new(tenant_repo.clone()))
+    .with_idp_issuer_reporter(axiam_api_rest::handlers::federation::saml_issuer_reporter(
+        audit_repo.clone(),
+    ));
     // T23.2.3 (G-2) — the SAML IdP: the SP registry, the pending-request store,
     // the tenant signing-credential service (D-21: its keys are sealed through
     // the database custodian of the same custodian set the CAs use) and the

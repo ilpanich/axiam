@@ -83,6 +83,29 @@ setting or clearing Apple's team ID and key ID, answer `400` unless the request
 also carries `client_secret`: with both Apple identifiers the stored secret is
 the `.p8` signing key, without them it is sent to the provider as it is.
 
+## The SAML identity provider's entity ID
+
+Where one signing key serves several identity provider entities, as with some
+hosted IdPs, a valid signature does not say which of them answered. AXIAM
+therefore keeps each SAML provider's `idp_entity_id` and requires the `Issuer`
+of the signed assertion, and of the response when it has one, to equal it,
+character for character.
+
+Left unset, the value is taken from the metadata at the next sign-in. It is not
+updated from the metadata after that: a metadata document that names another
+entity ID writes `federation.identity_source_changed` (`reason`: `metadata`)
+and changes nothing. If your IdP's `Issuer` differs from its metadata, or it has
+moved, set `idp_entity_id` yourself; existing links then mean whoever has that
+`NameID` there.
+
+A provider created since 1.10.0 refuses another `Issuer`. An older one accepts
+it and writes `federation.saml_issuer_mismatch`, at most once an hour per kind
+(`reason`: `assertion_issuer`, `response_issuer`, `no_stored_entity_id`), until
+you set `enforce_idp_issuer: true`, which cannot be undone.
+
+Every `AudienceRestriction` of an assertion has to name the provider's
+`client_id`, and an assertion without any is refused.
+
 ## SAML service-provider metadata
 
 `GET /api/v1/federation/saml/metadata?config_id=…&acs_url=…` describes AXIAM for one SAML provider.

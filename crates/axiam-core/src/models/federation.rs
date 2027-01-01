@@ -975,6 +975,9 @@ impl NativeLoginTrust {
     }
 }
 
+/// The longest SAML IdP entity ID that is stored.
+pub const MAX_IDP_ENTITY_ID_BYTES: usize = 1024;
+
 /// Which callback URL a provider returns the browser to (T-65).
 ///
 /// A URL of its own tells this provider's answers from every other one's. The
@@ -1200,6 +1203,19 @@ pub struct FederationConfig {
     /// Which callback URL the provider returns to. Without meaning for SAML.
     #[serde(default)]
     pub callback_url_mode: CallbackUrlMode,
+    /// SAML only: the IdP's entity ID, which the `Issuer` of a response has to
+    /// equal (V-06). Taken from the metadata when unset; a later change of the
+    /// metadata does not overwrite it.
+    #[serde(default)]
+    pub idp_entity_id: Option<String>,
+    /// SAML only: whether a response with another issuer is refused. `false`
+    /// for a provider from before 1.10.0, where it is only reported.
+    #[serde(default)]
+    pub enforce_idp_issuer: bool,
+    /// SAML only: Assertion Consumer Service URLs outside AXIAM that the
+    /// signed-in link may use, compared exactly (V-05).
+    #[serde(default)]
+    pub extra_acs_urls: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1379,6 +1395,10 @@ pub struct CreateFederationConfig {
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// Omitted ⇒ the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
+    /// See [`FederationConfig::idp_entity_id`]. Omitted ⇒ from the metadata.
+    pub idp_entity_id: Option<String>,
+    /// See [`FederationConfig::extra_acs_urls`]. Omitted ⇒ none.
+    pub extra_acs_urls: Option<Vec<String>>,
 }
 
 /// A client secret as `crate::at_rest` sealed it for the two columns (SEC-045).
@@ -1458,6 +1478,12 @@ pub struct UpdateFederationConfig {
     pub idp_metadata_signing_cert_pem: Option<Option<String>>,
     /// See [`FederationConfig::callback_url_mode`].
     pub callback_url_mode: Option<CallbackUrlMode>,
+    /// See [`FederationConfig::idp_entity_id`]. `Some(None)` clears it.
+    pub idp_entity_id: Option<Option<String>>,
+    /// See [`FederationConfig::enforce_idp_issuer`].
+    pub enforce_idp_issuer: Option<bool>,
+    /// See [`FederationConfig::extra_acs_urls`]. Replaced wholesale.
+    pub extra_acs_urls: Option<Vec<String>>,
 }
 
 /// Tracks the link between an AXIAM user and their external IdP identity.
@@ -1599,6 +1625,9 @@ mod tests {
             manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
             callback_url_mode: CallbackUrlMode::Own,
+            idp_entity_id: None,
+            enforce_idp_issuer: false,
+            extra_acs_urls: Vec::new(),
         };
 
         let json = serde_json::to_string(&config).expect("serialization must succeed");
@@ -1853,6 +1882,9 @@ mod tests {
             manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
             callback_url_mode: CallbackUrlMode::Own,
+            idp_entity_id: None,
+            enforce_idp_issuer: false,
+            extra_acs_urls: Vec::new(),
         }
     }
 

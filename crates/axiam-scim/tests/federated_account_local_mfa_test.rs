@@ -207,6 +207,8 @@ async fn link_to_idp(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) {
             allow_sha1_signatures: None,
             manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            extra_acs_urls: None,
         })
         .await
         .unwrap();

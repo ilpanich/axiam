@@ -136,6 +136,7 @@ The 1.0.0 release wave (model 2.38.0) enters **T-472**, Mitigated (#523, P23W2-0
 | T-3 | Client application / service account (SDKs) <br/>*Actor* | S | Leaked client_secret impersonates a service account | High | Mitigated |
 | T-4 | IoT device (mTLS client cert) <br/>*Actor* | S | Cloned device certificate | High | Mitigated |
 | T-5 | External IdP (SAML / OIDC) <br/>*Actor* | S | Malicious or compromised IdP asserts arbitrary identities | High | Mitigated |
+| T-596 | External IdP (SAML / OIDC) <br/>*Actor* | S | A SAML assertion of another identity provider entity, or one delivered elsewhere, is accepted | High | Mitigated |
 | T-6 | Email provider (SMTP / SendGrid / …) <br/>*Actor* | S | Provider compromise exposes reset and verification links | Medium | Mitigated |
 | T-7 | Webhook receiver (tenant endpoint) <br/>*Actor* | S | Forged webhook delivery to a tenant endpoint | Medium | Mitigated |
 | T-8 | Ingress / TLS 1.3 termination <br/>*Process* | T | TLS downgrade or termination-point interception | High | Mitigated |
@@ -215,6 +216,13 @@ A private key extracted from a physical device lets an attacker clone that devic
 A federated IdP — or an attacker who controls its metadata URL — can assert any subject and any attribute set, including attributes mapped onto privileged AXIAM roles.
 
 > Assertions are signature-verified against pinned IdP keys; JWKS and discovery documents are fetched only through the SSRF-guarded resolve-and-pin helper; attribute-to-role mapping is explicit and tenant-scoped. Federation is a deliberate trust delegation — the tenant owner accepts the IdP as an authority.
+
+**T-596 — A SAML assertion of another identity provider entity, or one delivered elsewhere, is accepted**  
+`External IdP (SAML / OIDC)` (Actor) · Spoofing · High · Mitigated
+
+One signing key can serve several identity provider entities, as with a multi-tenant SaaS IdP, so a valid signature does not say which entity asserted a subject: its administrator can name any NameID for this service provider. A signed-in account link also took its Assertion Consumer Service URL from the caller, so an assertion another person's sign-in produced could be received there and linked to the caller's account.
+
+> Mitigated 2027-01-01 (third security audit, `claude_dev/security-audit-2026-12-31.md`, V-06 and V-05). The entity ID is stored per provider (`idp_entity_id`, from the metadata or the operator). After the signature has verified, and before the replay row is written, the `Issuer` of the signed assertion, and of the response when present, must equal it exactly; all ACS doors share the check. A later change of the metadata is audited and not applied. Every `AudienceRestriction` must name the service provider, and a transient NameID is not linked. The signed-in link accepts only the server's own ACS URL or one of the provider's `extra_acs_urls`, compared exactly, before the step-up. Residual: a provider created before 1.10.0 only logs and audits a wrong issuer until `enforce_idp_issuer` is turned on, and an unsigned metadata document decides the first stored value.
 
 **T-6 — Provider compromise exposes reset and verification links**  
 `Email provider (SMTP / SendGrid / …)` (Actor) · Spoofing · Medium · Mitigated

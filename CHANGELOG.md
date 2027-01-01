@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are decided on the route the server matched, so another spelling of a path or id (`%6cogin`, `urn:uuid:<id>`)
   raises the same event; the recorded `action` is unchanged. The audit rows of those sign-ins, and of SCIM group
   writes made with a provisioning token, are now in the tenant's log. **Check** your rules: expect more mail.
+- The SAML service provider checks who issued a response. It verified the signature, but never read the
+  `Issuer`, so where one key signs for several identity provider entities (a multi-tenant SaaS IdP), the
+  administrator of another entity could assert any `NameID`. The `Issuer` of the signed assertion, and of the
+  response when present, must now equal the provider's `idp_entity_id`, taken from the metadata or set by the
+  operator. A provider created before this release only logs and audits a difference
+  (`federation.saml_issuer_mismatch`) until `enforce_idp_issuer` is turned on. Every `AudienceRestriction`
+  of an assertion must name AXIAM, and a transient `NameID` is no longer linked. Adds a schema migration.
+- **Breaking.** `POST /api/v1/federation/saml/authn-request` accepts only the server's own SAML ACS URL or
+  one listed in the provider's new `extra_acs_urls`, and answers `400` otherwise. It took any URL, so an
+  assertion another person's sign-in had been sent to could be linked to the caller's account.
 - **Breaking.** A directory (LDAP / Active Directory) account must send its directory password as
   `current_password` to register a passkey or security key or to confirm a TOTP authenticator, the first
   factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked

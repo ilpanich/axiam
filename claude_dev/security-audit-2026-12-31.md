@@ -517,6 +517,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-10 — Check the SAML identity provider's issuer and ACS
 
+> **EXECUTED 2027-01-01.** As planned (schema v160, T-596). The issuer check sits in `verify_saml_response_for`, which
+> all four doors use (public ACS as JSON and form, signed-in link, step-up form return); nothing accepts an
+> unsolicited response. P-3 reports are limited to one an hour per provider and kind, per process. The server ACS and
+> `extra_acs_urls` are checked at `authn-request` and again at `saml/acs`. An assertion without an audience restriction
+> is refused, as before.
+> Failed before: `v06_a_response_from_another_issuer_is_refused` (foreign issuers accepted);
+> `every_audience_restriction_must_name_this_sp` (accepted); the V-05 link test (200, a link written);
+> `a_transient_name_id_is_not_linked` (200). `a_nameid_split_by_cdata_is_read_whole` (H-068) passed already.
+> Not foreseen: `p23w3_07_…` used an unlisted ACS URL and now lists it. N-027 and N-070 were valid.
+
 **Origin:** V-06, V-05, H-068, P-2, P-3. **Where:** axiam. **Size:** M. **Model:** Sonnet (small checks with prepared fixtures).
 
 **Do:** Store the IdP entity ID per provider (from the metadata, editable) and compare the issuer of the assertion, and of the response when present, before the replay row is written. Admit only the server's ACS and the operator's list. Require every `AudienceRestriction` to match. Refuse a transient NameID in `saml_acs`. Add the CDATA test.

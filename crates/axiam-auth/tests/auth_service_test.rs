@@ -2352,6 +2352,8 @@ async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setu
             allow_sha1_signatures: None,
             manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            extra_acs_urls: None,
         })
         .await
         .unwrap();

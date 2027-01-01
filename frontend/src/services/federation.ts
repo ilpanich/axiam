@@ -424,6 +424,12 @@ export interface FederationConfig {
    * with (#530). Absent or null: the metadata is not signature-checked.
    */
   idp_metadata_signing_cert_pem?: string | null;
+  /** SAML only: the IdP's entity ID, which a response's Issuer has to equal. */
+  idp_entity_id?: string | null;
+  /** SAML only: whether another issuer is refused. False for an older provider. */
+  enforce_idp_issuer?: boolean;
+  /** SAML only: ACS URLs outside AXIAM that the signed-in link may use. */
+  extra_acs_urls?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -460,6 +466,9 @@ export interface CreateFederationConfigRequest {
    * clears it. Refused on other protocols.
    */
   idp_metadata_signing_cert_pem?: string | null;
+  /** SAML only: omitted, it is taken from the metadata. */
+  idp_entity_id?: string | null;
+  extra_acs_urls?: string[];
 }
 
 /** Client → server payload for updating a federation config (all fields optional). */
@@ -505,6 +514,12 @@ export interface UpdateFederationConfigRequest {
    * clears it. Refused on other protocols.
    */
   idp_metadata_signing_cert_pem?: string | null;
+  /** SAML only: on an update, null clears it. */
+  idp_entity_id?: string | null;
+  /** SAML only: replaced wholesale. */
+  extra_acs_urls?: string[];
+  /** SAML only: true refuses another issuer; it cannot be turned off again. */
+  enforce_idp_issuer?: boolean;
 }
 
 // ─── Federation links ─────────────────────────────────────────────────────────

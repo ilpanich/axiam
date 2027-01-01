@@ -1079,7 +1079,12 @@ impl<C: Connection + Clone> AppState<C> {
                     std::time::Duration::from_secs(hash_acquire_timeout_secs),
                 ))
                 // #877: as the composition root attaches it.
-                .with_tenant_admission(Arc::new(tenant_repo)),
+                .with_tenant_admission(Arc::new(tenant_repo))
+                .with_idp_issuer_reporter(
+                    crate::handlers::federation::saml_issuer_reporter(
+                        SurrealAuditLogRepository::new(db.clone()),
+                    ),
+                ),
             },
             // No encryption key in a test harness: the feature is then
             // unavailable, exactly as on a deployment without one, and a test

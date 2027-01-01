@@ -3631,6 +3631,15 @@ pub trait FederationConfigRepository: Send + Sync {
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<FederationConfig>>> + Send;
 
+    /// Record the SAML IdP's entity ID where none is stored yet. A stored one
+    /// is never replaced here, and `updated_at` is left alone.
+    fn set_idp_entity_id_if_unset(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        entity_id: &str,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
     /// Every enabled OIDC provider of this tenant that has X4 external token
     /// exchange switched on.
     ///

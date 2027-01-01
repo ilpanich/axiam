@@ -1008,6 +1008,10 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
         text: "As a service provider, AXIAM consumes assertions from an external IdP, validates the signature against the configured certificate, and maps assertion attributes onto tenant identities, group membership and roles. Attribute mapping is per federation configuration.",
       },
       {
+        type: "p",
+        text: "The signature is not enough where one key signs for several identity provider entities, so the `Issuer` of a response must equal the provider's `idp_entity_id` (from its metadata, or set by you). Providers created before 1.10.0 only record a difference in the audit log until `enforce_idp_issuer` is turned on. An application that receives the response of a signed-in account link itself has to have its ACS URL listed in the provider's `extra_acs_urls`.",
+      },
+      {
         type: "note",
         text: "**SHA-1 is refused since 1.0.0.** A response is verified with the SHA-2 RSA and ECDSA algorithms only — the rule AXIAM's own SAML identity provider applies to the requests it receives — and one that declares a DTD or an entity (`<!DOCTYPE`, `<!ENTITY`, `<!ELEMENT`, `<!ATTLIST`), or is not plain UTF-8, is refused before it is parsed. An identity provider that still signs with SHA-1 fails at the signature check until it moves to SHA-256. If it cannot yet, set `allow_sha1_signatures: true` on that federation configuration (the console's *Accept SHA-1 signatures* switch): it admits `rsa-sha1`, `ecdsa-sha1` and the `sha1` digest in addition to the SHA-2 algorithms, and nothing else, for that provider alone, is recorded in the audit log as `federation.sha1_signatures_allowed` with the configuration and the administrator, and should be turned off once the provider signs with SHA-2. The DTD refusal has no switch.",
       },

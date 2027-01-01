@@ -5,12 +5,17 @@
 //! local users to external IdP identities via SAML NameIDs.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Write;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{FederationConfig, FederationProtocol};
+use axiam_core::models::federation::{
+    FederationConfig, FederationProtocol, MAX_IDP_ENTITY_ID_BYTES,
+};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
 use axiam_core::models::user::PLACEHOLDER_EMAIL_DOMAIN;
@@ -27,7 +32,7 @@ use samael::schema::{AuthnRequest, Issuer, NameIdPolicy};
 use samael::traits::ToXml;
 use serde::Serialize;
 use tokio::sync::Semaphore;
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::error::FederationError;
@@ -168,6 +173,85 @@ pub struct SamlAssertionClaims {
 }
 
 // ---------------------------------------------------------------------------
+// The IdP's identity (V-06)
+// ---------------------------------------------------------------------------
+
+/// One finding per configuration and kind is reported in this interval. Several
+/// entities can sign with one key, and each of their answers would otherwise
+/// write a row.
+const ISSUER_REPORT_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// How the IdP AXIAM was told about and the one that answered differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdpIssuerMismatch {
+    /// The configuration has no entity ID to compare with.
+    NoStoredEntityId,
+    /// The signed assertion's `Issuer`.
+    AssertionIssuer,
+    /// The `Issuer` of the response.
+    ResponseIssuer,
+    /// The metadata names another entity ID than the stored one, which stays.
+    Metadata,
+}
+
+/// A difference to log and audit.
+#[derive(Debug, Clone)]
+pub struct IdpIssuerFinding {
+    /// The tenant that owns the configuration.
+    pub tenant_id: Uuid,
+    /// The configuration.
+    pub config_id: Uuid,
+    /// What differs.
+    pub mismatch: IdpIssuerMismatch,
+    /// Whether the response was refused for it.
+    pub refused: bool,
+    /// The stored entity ID.
+    pub stored: Option<String>,
+    /// What was presented instead, shortened.
+    pub presented: Option<String>,
+}
+
+/// Where findings are written besides the log.
+pub type IdpIssuerReporter =
+    Arc<dyn Fn(IdpIssuerFinding) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The `Issuer` values of a response, read from the signed document.
+#[derive(Debug)]
+struct Issuers {
+    /// Direct children of the assertion the signature covers.
+    assertion: Vec<String>,
+    /// Direct children of the `Response`.
+    response: Vec<String>,
+}
+
+/// Exact string comparison: the signed assertion must name `stored` once, and
+/// a response `Issuer`, when present, must too.
+fn issuer_mismatch(
+    stored: Option<&str>,
+    issuers: &Issuers,
+) -> Option<(IdpIssuerMismatch, Option<String>)> {
+    let Some(stored) = stored else {
+        return Some((
+            IdpIssuerMismatch::NoStoredEntityId,
+            issuers.assertion.first().cloned(),
+        ));
+    };
+    if !matches!(issuers.assertion.as_slice(), [one] if one == stored) {
+        let presented = issuers.assertion.iter().find(|v| *v != stored).cloned();
+        return Some((IdpIssuerMismatch::AssertionIssuer, presented));
+    }
+    issuers
+        .response
+        .iter()
+        .find(|v| *v != stored)
+        .map(|v| (IdpIssuerMismatch::ResponseIssuer, Some(v.clone())))
+}
+
+fn shortened(value: String) -> String {
+    value.chars().take(256).collect()
+}
+
+// ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
 
@@ -208,6 +292,10 @@ pub struct SamlFederationService<FC, FL, UR, AR> {
     /// assertion has verified and before the user and the federation link
     /// are written; see [`crate::oidc::admit_tenant`].
     tenant_admission: Option<SharedTenantAdmission>,
+    /// V-06: where a wrong or missing IdP issuer is audited.
+    issuer_reporter: Option<IdpIssuerReporter>,
+    /// When each finding was last reported; shared by every clone.
+    issuer_reports: Arc<Mutex<HashMap<(Uuid, IdpIssuerMismatch), Instant>>>,
 }
 
 /// Build the `<AuthnRequest>` for `config`, for the SSO endpoint `sso_url` over
@@ -333,6 +421,8 @@ where
             metadata_fetcher: guarded_metadata_fetcher(),
             crypto_gate,
             tenant_admission: None,
+            issuer_reporter: None,
+            issuer_reports: Arc::default(),
         }
     }
 
@@ -345,6 +435,58 @@ where
     pub fn with_tenant_admission(mut self, admission: SharedTenantAdmission) -> Self {
         self.tenant_admission = Some(admission);
         self
+    }
+
+    /// Write what [`IdpIssuerFinding`] reports to `reporter` as well as the
+    /// log. The composition root always attaches the audit log.
+    #[must_use]
+    pub fn with_idp_issuer_reporter(mut self, reporter: IdpIssuerReporter) -> Self {
+        self.issuer_reporter = Some(reporter);
+        self
+    }
+
+    /// Log and audit a finding, at most once per interval for its kind.
+    async fn report_issuer(
+        &self,
+        config: &FederationConfig,
+        mismatch: IdpIssuerMismatch,
+        refused: bool,
+        presented: Option<String>,
+    ) {
+        {
+            let mut reports = self
+                .issuer_reports
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            if reports
+                .get(&(config.id, mismatch))
+                .is_some_and(|at| now.duration_since(*at) < ISSUER_REPORT_INTERVAL)
+            {
+                return;
+            }
+            reports.insert((config.id, mismatch), now);
+        }
+        let finding = IdpIssuerFinding {
+            tenant_id: config.tenant_id,
+            config_id: config.id,
+            mismatch,
+            refused,
+            stored: config.idp_entity_id.clone(),
+            presented: presented.map(shortened),
+        };
+        warn!(
+            tenant_id = %finding.tenant_id,
+            config_id = %finding.config_id,
+            mismatch = ?finding.mismatch,
+            refused,
+            stored = ?finding.stored,
+            presented = ?finding.presented,
+            "the SAML IdP's entity ID does not match"
+        );
+        if let Some(reporter) = &self.issuer_reporter {
+            reporter(finding).await;
+        }
     }
 
     /// Verify XML signatures under `gate` — the deployment's crypto semaphore,
@@ -509,6 +651,30 @@ where
             .metadata_cache
             .resolve(config, Utc::now(), |url| (self.metadata_fetcher)(url))
             .await?;
+        // The entity ID is taken from the metadata once. A later change is
+        // reported and not followed: existing links would move with it.
+        let named = &resolved.metadata.entity_id;
+        match config.idp_entity_id.as_deref() {
+            None if named.len() <= MAX_IDP_ENTITY_ID_BYTES => {
+                if let Err(error) = self
+                    .federation_config_repo
+                    .set_idp_entity_id_if_unset(config.tenant_id, config.id, named)
+                    .await
+                {
+                    warn!(config_id = %config.id, %error, "IdP entity ID not stored");
+                }
+            }
+            Some(stored) if stored != named => {
+                self.report_issuer(
+                    config,
+                    IdpIssuerMismatch::Metadata,
+                    false,
+                    Some(named.clone()),
+                )
+                .await;
+            }
+            _ => {}
+        }
         if let Some(change) = &resolved.sso_host_change {
             tracing::warn!(
                 tenant_id = %config.tenant_id,
@@ -646,7 +812,7 @@ where
     }
 
     /// Every check [`Self::handle_saml_response_for`] makes of a SAML
-    /// Response — signature, XSW binding, `InResponseTo`, `Destination`,
+    /// Response — signature, XSW binding, IdP issuer, `InResponseTo`, `Destination`,
     /// status, conditions and audience, the bearer `SubjectConfirmation`, the
     /// assertion-replay record — and **nothing it then writes in a tenant**:
     /// no admission check, no provisioning, no link. Answers the verified
@@ -794,7 +960,7 @@ where
         // <ds:Signature> must reference its ID. Must run AFTER verify_signature
         // and AFTER the assertion is read (above), BEFORE any of its claims are
         // trusted.
-        bind_signature_to_assertion(xml.as_bytes(), &assertion.id)?;
+        let issuers = bind_signature_to_assertion(xml.as_bytes(), &assertion.id)?;
 
         // Validate conditions — REQUIRED (SEC-005/REQ-14 AC-5).
         // An assertion without a Conditions block has no validity window and no
@@ -827,10 +993,9 @@ where
                 )));
             }
 
-            // Audience restriction is MANDATORY and must list our SP entity ID
-            // (Web-Browser-SSO profile; SA-11/N21, D-5). An absent restriction
-            // is a rejection, not a pass: nothing else would bind the assertion
-            // to this SP.
+            // Audience restriction is MANDATORY (Web-Browser-SSO profile;
+            // SA-11/N21, D-5): nothing else would bind the assertion to this
+            // SP. SAML Core 2.5.1.4: every restriction has to name it.
             let sp_entity_id = &config.client_id;
             let audience_restrictions = conditions
                 .audience_restrictions
@@ -843,7 +1008,7 @@ where
                 })?;
             let audience_matches = audience_restrictions
                 .iter()
-                .any(|ar| ar.audience.iter().any(|aud| aud == sp_entity_id));
+                .all(|ar| ar.audience.iter().any(|aud| aud == sp_entity_id));
             if !audience_matches {
                 return Err(FederationError::SamlResponseFailed(format!(
                     "Audience restriction does not match \
@@ -872,6 +1037,22 @@ where
             expected_destination,
             require_in_response_to,
         )?;
+
+        // V-06: one key may sign for several IdP entities, so the signature
+        // alone does not say which one spoke. Before the replay insert: a
+        // refused assertion burns no row.
+        if let Some((mismatch, presented)) =
+            issuer_mismatch(config.idp_entity_id.as_deref(), &issuers)
+        {
+            let refused = config.enforce_idp_issuer;
+            self.report_issuer(config, mismatch, refused, presented)
+                .await;
+            if refused {
+                return Err(FederationError::SamlResponseFailed(
+                    "the Issuer is not this provider's IdP entity ID".into(),
+                ));
+            }
+        }
 
         // Step 3 — Assertion replay protection (D-09).
         // Record the assertion ID in saml_assertion_replay. Returns
@@ -1387,7 +1568,7 @@ fn check_sha1_escape_hatch_algorithms(doc: &libxml::tree::Document) -> Result<()
 fn bind_signature_to_assertion(
     xml_bytes: &[u8],
     claimed_assertion_id: &str,
-) -> Result<(), FederationError> {
+) -> Result<Issuers, FederationError> {
     let parser = libxml::parser::Parser::default();
     let doc = parser
         .parse_string_with_options(xml_bytes, receiver_parser_options())
@@ -1449,7 +1630,20 @@ fn bind_signature_to_assertion(
         ));
     }
 
-    Ok(())
+    let issuers_of = |node: &libxml::tree::Node| {
+        node.get_child_elements()
+            .iter()
+            .filter(|c| is_element(c, XMLNS_SAML_ASSERTION, "Issuer"))
+            .map(|c| c.get_content())
+            .collect()
+    };
+    Ok(Issuers {
+        assertion: issuers_of(assertion),
+        response: doc
+            .get_root_element()
+            .map(|root| issuers_of(&root))
+            .unwrap_or_default(),
+    })
 }
 
 /// Validate the assertion's bearer `<SubjectConfirmation>` /
@@ -1860,6 +2054,9 @@ pub(crate) mod tests {
             manages_accounts: false,
             callback_url_mode: Default::default(),
             idp_metadata_signing_cert_pem: None,
+            idp_entity_id: None,
+            enforce_idp_issuer: false,
+            extra_acs_urls: Vec::new(),
         }
     }
 
@@ -1927,6 +2124,14 @@ pub(crate) mod tests {
             _: UpdateFederationConfig,
         ) -> axiam_core::error::AxiamResult<FederationConfig> {
             unimplemented!()
+        }
+        async fn set_idp_entity_id_if_unset(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
         }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {
             unimplemented!()
@@ -2411,6 +2616,14 @@ pub(crate) mod tests {
         ) -> axiam_core::error::AxiamResult<FederationConfig> {
             unimplemented!()
         }
+        async fn set_idp_entity_id_if_unset(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {
             unimplemented!()
         }
@@ -2718,6 +2931,9 @@ pub(crate) mod tests {
         let mut c = test_federation_config(Some(test_cert_pem()));
         c.attribute_map = serde_json::json!({ "email": "email", "display_name": "displayName" });
         c.provider_kind = axiam_core::models::federation::ProviderKind::GenericSaml;
+        // A provider created since 1.10.0, with the fixtures' issuer.
+        c.idp_entity_id = Some("https://idp.example.com".into());
+        c.enforce_idp_issuer = true;
         c
     }
 
@@ -3434,6 +3650,271 @@ pub(crate) mod tests {
     // shape the public form ACS used before the fix: a stored request id, NO
     // expected destination, `require_in_response_to = false`.
     // -----------------------------------------------------------------------
+
+    /// Re-sign `scd_valid_response.xml` with a test key: `(response_xml,
+    /// signing_cert_pem)`. `edit` changes the fixture before it is signed;
+    /// `after` changes the unsigned `<Response>` part.
+    fn resigned(
+        edit: &dyn Fn(String) -> String,
+        after: &dyn Fn(String) -> String,
+    ) -> (String, String) {
+        use crate::saml_idp::test_support::{Material, rsa_material, sign_document};
+        static M: std::sync::OnceLock<Material> = std::sync::OnceLock::new();
+        let key = M.get_or_init(|| rsa_material(2048, "re-signed test IdP", 2));
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/saml/scd_valid_response.xml"),
+        )
+        .unwrap();
+        let cert =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &key.cert_der);
+        let mut template = source;
+        for (tag, value) in [
+            ("ds:DigestValue", ""),
+            ("ds:SignatureValue", ""),
+            ("ds:X509Certificate", cert.as_str()),
+        ] {
+            let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+            let a = template.find(&open).unwrap() + open.len();
+            let b = template.find(&close).unwrap();
+            template.replace_range(a..b, value);
+        }
+        let signed = sign_document(&edit(template), &key.pkcs8_der);
+        (after(signed), key.cert_pem.clone())
+    }
+
+    /// V-06: a signed response whose Issuer is not the configured IdP.
+    #[tokio::test]
+    async fn v06_a_response_from_another_issuer_is_refused() {
+        const OURS: &str = "<saml:Issuer>https://idp.example.com</saml:Issuer>";
+        const OTHER: &str = "<saml:Issuer>https://other-idp.example.net</saml:Issuer>";
+        let mut accepted = Vec::new();
+        for case in [
+            "control",
+            "foreign assertion and response issuer",
+            "response issuer differs",
+        ] {
+            let (xml, cert) = resigned(
+                &|t| match case {
+                    "foreign assertion and response issuer" => t.replace(OURS, OTHER),
+                    _ => t,
+                },
+                // The first Issuer is the Response's, outside the signature.
+                &|s| match case {
+                    "response issuer differs" => s.replacen(OURS, OTHER, 1),
+                    _ => s,
+                },
+            );
+            let mut cfg = acs_config();
+            cfg.idp_signing_cert_pem = Some(cert);
+            let svc = make_acs_service(
+                Some(cfg.clone()),
+                RecordingLinkRepo::provisioning(),
+                RecordingUserRepo::provisioning(),
+            );
+            let result = svc
+                .handle_saml_response_for(
+                    &cfg,
+                    Uuid::new_v4(),
+                    &STANDARD.encode(xml),
+                    None,
+                    Some("_axiam-req-1"),
+                    Some(TEST_ACS_URL),
+                    false,
+                    &NewAccountGate::open(),
+                )
+                .await;
+            println!(
+                "{case}: {}",
+                match &result {
+                    Ok(r) => format!(
+                        "ACCEPTED newly_provisioned={} email={}",
+                        r.newly_provisioned, r.user.email
+                    ),
+                    Err(e) => format!("refused: {e}"),
+                }
+            );
+            if case != "control" && result.is_ok() {
+                accepted.push(case);
+            }
+        }
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
+
+    /// Re-sign the fixture after `edit` and run it through the form ACS.
+    async fn resigned_acs(
+        edit: &dyn Fn(String) -> String,
+    ) -> Result<FederationCallbackResult, FederationError> {
+        let (xml, cert) = resigned(edit, &|s| s);
+        let mut cfg = acs_config();
+        cfg.idp_signing_cert_pem = Some(cert);
+        let svc = make_acs_service(
+            Some(cfg.clone()),
+            RecordingLinkRepo::provisioning(),
+            RecordingUserRepo::provisioning(),
+        );
+        svc.handle_saml_response_for(
+            &cfg,
+            Uuid::new_v4(),
+            &STANDARD.encode(xml),
+            None,
+            Some("_axiam-req-1"),
+            Some(TEST_ACS_URL),
+            false,
+            &NewAccountGate::open(),
+        )
+        .await
+    }
+
+    /// N-070, SAML Core 2.5.1.4: every `AudienceRestriction` must name this SP.
+    #[tokio::test]
+    async fn every_audience_restriction_must_name_this_sp() {
+        let second = |audience: &str| {
+            let added = format!(
+                "<saml:AudienceRestriction><saml:Audience>{audience}</saml:Audience>\
+                 </saml:AudienceRestriction></saml:Conditions>"
+            );
+            move |t: String| t.replace("</saml:Conditions>", &added)
+        };
+        resigned_acs(&second("https://sp.example.com"))
+            .await
+            .expect("both name this SP");
+        let refused = resigned_acs(&second("https://other-sp.example.net")).await;
+        assert!(
+            refused.is_err(),
+            "one restriction excludes this SP: {refused:?}"
+        );
+    }
+
+    /// H-068: text split by a CDATA section is read whole, as it was signed.
+    #[tokio::test]
+    async fn a_nameid_split_by_cdata_is_read_whole() {
+        let result = resigned_acs(&|t| {
+            t.replace(
+                ">user@example.com</saml:NameID>",
+                ">user@<![CDATA[example]]>.com</saml:NameID>",
+            )
+        })
+        .await
+        .expect("accepted");
+        assert_eq!(result.federation_link.external_subject, "user@example.com");
+    }
+
+    type Findings = Arc<Mutex<Vec<IdpIssuerFinding>>>;
+
+    /// A service that collects what it reports.
+    fn reporting_service(cfg: &FederationConfig) -> (AcsService, Findings) {
+        let findings = Findings::default();
+        let sink = Arc::clone(&findings);
+        let service = make_acs_service(
+            Some(cfg.clone()),
+            RecordingLinkRepo::provisioning(),
+            RecordingUserRepo::provisioning(),
+        )
+        .with_idp_issuer_reporter(Arc::new(move |finding| {
+            sink.lock().unwrap().push(finding);
+            Box::pin(async {})
+        }));
+        (service, findings)
+    }
+
+    async fn verify(
+        svc: &AcsService,
+        cfg: &FederationConfig,
+        xml: &str,
+    ) -> Result<VerifiedSamlAssertion, FederationError> {
+        svc.verify_saml_response_for(
+            cfg,
+            &STANDARD.encode(xml),
+            Some("_axiam-req-1"),
+            Some(TEST_ACS_URL),
+            false,
+        )
+        .await
+    }
+
+    /// V-06: refused before the replay row is written, so the same assertion is
+    /// still unspent for a configuration that names its issuer.
+    #[tokio::test]
+    async fn a_refused_issuer_writes_no_replay_row() {
+        let (xml, cert) = resigned(&|t| t, &|s| s);
+        let mut cfg = acs_config();
+        cfg.idp_signing_cert_pem = Some(cert);
+        let (svc, findings) = reporting_service(&cfg);
+        for stored in [
+            None,
+            Some("https://idp.example.com/"),
+            Some("HTTPS://idp.example.com"),
+        ] {
+            cfg.idp_entity_id = stored.map(Into::into);
+            let err = verify(&svc, &cfg, &xml).await.expect_err("refused");
+            assert!(err.to_string().contains("Issuer"), "{stored:?}: {err}");
+        }
+        cfg.idp_entity_id = Some("https://idp.example.com".into());
+        verify(&svc, &cfg, &xml).await.expect("unspent");
+        let findings = findings.lock().unwrap();
+        assert!(findings.iter().all(|f| f.refused));
+        let kinds: Vec<_> = findings.iter().map(|f| f.mismatch).collect();
+        assert_eq!(
+            kinds,
+            [
+                IdpIssuerMismatch::NoStoredEntityId,
+                IdpIssuerMismatch::AssertionIssuer
+            ],
+            "one report per kind and interval"
+        );
+    }
+
+    /// P-3: a provider from before 1.10.0 accepts and reports, once.
+    #[tokio::test]
+    async fn an_older_provider_reports_a_wrong_issuer_once() {
+        let mut cfg = acs_config();
+        cfg.enforce_idp_issuer = false;
+        cfg.idp_entity_id = Some("https://other-idp.example.net".into());
+        let (first, cert) = resigned(&|t| t, &|s| s);
+        cfg.idp_signing_cert_pem = Some(cert);
+        let (svc, findings) = reporting_service(&cfg);
+        verify(&svc, &cfg, &first).await.expect("accepted");
+        let (second, cert) = resigned(&|t| t.replace("scd-valid-1", "scd-valid-2"), &|s| s);
+        cfg.idp_signing_cert_pem = Some(cert);
+        verify(&svc, &cfg, &second).await.expect("accepted again");
+        let findings = findings.lock().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert!(!findings[0].refused);
+        assert_eq!(
+            findings[0].presented.as_deref(),
+            Some("https://idp.example.com")
+        );
+    }
+
+    /// A change of the metadata's entity ID is reported and changes nothing.
+    #[tokio::test]
+    async fn metadata_naming_another_entity_id_is_reported() {
+        let mut cfg = acs_config();
+        cfg.metadata_url = Some("https://idp.example.com/metadata".into());
+        let (svc, findings) = reporting_service(&cfg);
+        let svc = svc.with_metadata_fetcher(Arc::new(|_| {
+            Box::pin(async {
+                Ok(r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://new.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://sso.example.com/saml"/></md:IDPSSODescriptor></md:EntityDescriptor>"#.to_owned())
+            })
+        }));
+        for _ in 0..2 {
+            svc.build_authn_request(cfg.tenant_id, cfg.id, TEST_ACS_URL, None)
+                .await
+                .expect("the request is still built");
+        }
+        let findings = findings.lock().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].mismatch, IdpIssuerMismatch::Metadata);
+        assert_eq!(
+            findings[0].stored.as_deref(),
+            Some("https://idp.example.com")
+        );
+        assert_eq!(
+            findings[0].presented.as_deref(),
+            Some("https://new.example.com")
+        );
+    }
 
     async fn form_acs_response(
         fixture: &str,

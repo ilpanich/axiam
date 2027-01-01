@@ -41,11 +41,13 @@
 //! and unlocks the account ([`unlock`]), choosing where the reset mail goes
 //! (D-b): back to the report's old address (`restore_previous`, refused 409
 //! while another account holds it) or to its new one (`reject_report`). The
-//! unlock completes the wipe, puts the account on the chosen address, marked
-//! verified, replaces the password, returns the account to the status it had
-//! before the report ([`status_after_unlock`]), resolves the
-//! report LAST (L3: an unlock that fails part-way leaves it open for a retry)
-//! and mails the reset to that address and no other. Whether the request is
+//! unlock completes the wipe first, while the account is still locked. Then one
+//! transaction puts the account on the chosen address, marked verified,
+//! replaces the password, returns the account to the status it had before the
+//! report ([`status_after_unlock`]) and resolves the report, which must still
+//! be open: a step that fails before it leaves the account locked and the
+//! report open for a retry (L3), and of two reviewers only one changes
+//! anything. Then it mails the reset to that address and no other. Whether the request is
 //! legitimate is the reviewer's call, checked out of band; AXIAM gives them
 //! the record and the audit trail.
 //!
@@ -62,11 +64,14 @@ use axiam_core::models::account_lock_report::{
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
-use axiam_core::models::user::{ReplacedAddress, UpdateUser, User, UserStatus};
+use axiam_core::models::user::{
+    LockReportResolution, ReplacedAddress, UpdateUser, User, UserStatus,
+};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogRepository, PaginatedResult, Pagination, TenantRepository,
     UserRepository,
 };
+use axiam_oauth2::ssf::InitiatingEntity;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -80,6 +85,7 @@ use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::read_optional_or_return;
+use crate::ssf_emitter::with_cause;
 use crate::state::AppState;
 
 /// The permission that reads and resolves account-lock reports.
@@ -782,15 +788,17 @@ fn status_after_unlock(before: Option<&UserStatus>) -> Option<UserStatus> {
 /// address the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`
 /// (`restore_previous`) or its `new_email` (`reject_report`), and no other.
 /// In order: the lock's credential wipe is completed (every TOTP secret and
-/// WebAuthn credential, every session and refresh token); the account is put
+/// WebAuthn credential, every session and refresh token); then, in one
+/// transaction that requires the report to be open, the account is put
 /// on the chosen address, marked verified, its password replaced by an
 /// unusable one, and a `Locked` account returned to the status it had before
 /// the report: `Inactive` or `Locked` stay so, any other status and one that
 /// was not recorded become `Active`. An account whose erasure is pending stays
 /// `Inactive`, and cancelling the erasure restores that status. An account that
-/// had no password of its own still has none. The report is resolved
-/// LAST (L3), so an unlock that fails part-way leaves it open and can simply
-/// be retried; then the reset mail is sent.
+/// had no password of its own still has none, and the report is resolved. An
+/// unlock that fails before that transaction committed leaves the report open
+/// and can simply be retried; one that loses to another reviewer changes
+/// nothing and answers `409`. Then the reset mail is sent.
 #[utoipa::path(
     post,
     path = "/api/v1/account-lock-reports/{report_id}/unlock",
@@ -904,9 +912,14 @@ pub async fn unlock<C: Connection + Clone>(
         // Verified explicitly: the reviewer confirmed the person out of band,
         // and the address was the account's own before the dispute.
         email_verified_at: Some(Some(Utc::now())),
-        // The one write that may set `Active` while the report is open: it
-        // is resolved below, last (O-7c, wave-4 review L4).
-        resolves_lock_report: true,
+        // The one write that may set `Active` while the report is open, and it
+        // resolves the report in the same transaction (O-7c, N-029, N-030).
+        resolves_lock_report: Some(LockReportResolution {
+            report_id,
+            resolved_by: user.user_id,
+            note,
+            outcome,
+        }),
         ..Default::default()
     };
     if let Some(hash) = new_password_hash {
@@ -926,11 +939,29 @@ pub async fn unlock<C: Connection + Clone>(
     {
         Ok(user) => user,
         // The address was taken between the check and the write.
-        Err(AxiamError::AlreadyExists { .. }) | Err(AxiamError::Conflict { .. }) => {
+        Err(AxiamError::AlreadyExists { .. }) => {
             return Err(address_taken(outcome).into());
         }
+        // Among them: another reviewer resolved the report first.
         Err(other) => return Err(other.into()),
     };
+    // Committed: the account is unlocked and the report resolved. The sweep
+    // below catches a session that slipped in after the wipe above; a failure
+    // cannot undo the unlock, so it is logged and the rest goes on.
+    if let Err(error) = state
+        .auth_service
+        .revoke_all_sessions(tenant_id, report.user_id)
+        .await
+    {
+        tracing::error!(%tenant_id, user_id = %report.user_id, %error, "O-7b: sessions not revoked after the unlock");
+    }
+    if let Err(error) = authz
+        .get_ref()
+        .invalidate_subject(tenant_id, report.user_id)
+        .await
+    {
+        tracing::error!(%tenant_id, user_id = %report.user_id, %error, "O-7b: authz cache not invalidated after the unlock");
+    }
     mail_password_changed(
         &state,
         tenant_id,
@@ -938,28 +969,17 @@ pub async fn unlock<C: Connection + Clone>(
         PasswordChangedBy::AdministratorOrSystem,
     )
     .await;
-    state
-        .auth_service
-        .revoke_all_sessions(tenant_id, report.user_id)
-        .await?;
-    authz
-        .get_ref()
-        .invalidate_subject(tenant_id, report.user_id)
-        .await?;
-
-    // LAST (L3): the account change above is complete; a failure before this
-    // point left the report open for a retry.
-    let Some(report) = repo
-        .resolve_report(tenant_id, report_id, user.user_id, note, outcome)
-        .await?
-    else {
-        return Err(already_resolved().into());
-    };
-    if report.lock_incomplete
-        && let Err(error) = repo.set_lock_incomplete(tenant_id, report.id, false).await
-    {
-        tracing::warn!(%error, report_id = %report.id, "O-7b: lock_incomplete not cleared");
+    if account.status == UserStatus::Locked {
+        with_cause(Some(InitiatingEntity::Admin), async {
+            announce_enabled(&state, &unlocked, true).await;
+        })
+        .await;
     }
+    // Resolved by now: a failed read must not lose the audit rows below.
+    let report = repo
+        .get_report(tenant_id, report_id)
+        .await
+        .unwrap_or(report);
     let ip = client_ip(&http_req);
     append_audit(
         &state,
@@ -976,9 +996,6 @@ pub async fn unlock<C: Connection + Clone>(
         }),
     )
     .await;
-    if account.status == UserStatus::Locked {
-        announce_enabled(&state, &unlocked, true).await;
-    }
 
     // The reset mail: the same token and mail a "forgot password" request
     // produces, to the chosen address — and only if that address is still the

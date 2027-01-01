@@ -2989,6 +2989,17 @@
                   "number": 536
                 },
                 {
+                  "id": "8dd03710-4dd0-58d6-ab44-cbcda9d17fe8",
+                  "title": "A report's lock and its review are only half carried out",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Tampering",
+                  "description": "The lock of an account-lock report wrote the user row with its own statement and told no outbound SCIM target, so the hijacked account stayed active downstream, with the intruder's address, until the daily reconciliation. The unlock wrote the account first and resolved the report afterwards: two reviewers deciding differently at once could leave the account Active on the loser's address while the report recorded the winner's decision, and a step failing in between left the account Active with the report still open.",
+                  "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-15, F-18, N-029, N-030). **The lock is pushed, and the decision is one write.** `redeem_notice` reports the account to the provisioning sink once its transaction has committed (`SurrealAccountLockReportRepository::with_provisioning_sink`, bound in `boot.rs`). The unlock ends factors and sessions while the account is still locked, and then `update()` writes the account and resolves the report in one transaction that requires that report of that account to be open: a second reviewer writes nothing and gets `409`, and a failure before the commit leaves the account locked and the report open. Tests: `provisioning_sink_test::an_account_lock_report_reports_the_locked_account`, `tombstone_credentials_test::of_two_concurrent_resolutions_one_writes_and_the_other_changes_nothing`, `email_change_report_test::of_two_concurrent_reviewers_one_wins_and_the_other_changes_nothing` and `a_failing_step_never_leaves_an_active_account_with_an_open_report`. Residual: a reviewer who loses the race has already run the lock's clean-up (factors, sessions), which on an account the winner unlocked within that instant only ends more than needed; a sink that cannot queue leaves the downstream to the reconciliation.",
+                  "modelType": "STRIDE",
+                  "number": 592
+                },
+                {
                   "id": "344b378d-3190-5106-877e-1149ed42a9b9",
                   "title": "Password-reset timing tells a real account from an unknown address",
                   "status": "Mitigated",

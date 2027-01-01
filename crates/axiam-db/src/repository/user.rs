@@ -326,6 +326,11 @@ const TOMBSTONE_WRITE_REASON: &str =
 /// (`UpdateUser::resolves_lock_report`) passes. Read back as `409 conflict`.
 const OPEN_LOCK_REPORT: &str = "axiam:open_lock_report";
 
+/// What `update`'s transaction `THROW`s when it was to resolve an account-lock
+/// report (`UpdateUser::resolves_lock_report`) that is not an open report of
+/// this account: another reviewer got there first. Read back as `409 conflict`.
+const REPORT_NOT_OPEN: &str = "axiam:lock_report_not_open";
+
 /// What `update`'s transaction `THROW`s when another account of the tenant
 /// holds the new address, in any letter case (TA-01). Read back as the
 /// `AlreadyExists` the unique indexes give.
@@ -1430,7 +1435,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 // `Inactive` is what that writer could reactivate afterwards.
                 sets.push(if deactivates_unless_locked {
                     "status = IF $keeps_lock THEN status ELSE $status END"
-                } else if input.resolves_lock_report {
+                } else if input.resolves_lock_report.is_some() {
                     // S5g-L2: a pending erasure keeps its account `Inactive`;
                     // the request records `$status`, and its cancel restores it.
                     "status = IF deletion_pending = true THEN 'Inactive' ELSE $status END"
@@ -1553,7 +1558,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // the request already parked as `Inactive` unchanged — survives the
             // cancel instead of being replaced by the older status.
             let writes_status = input.status.is_some();
-            let reviewed_unlock = input.resolves_lock_report;
+            let reviewed_unlock = input.resolves_lock_report.is_some();
             // H-147: a status that shuts the account out takes its pending
             // password-reset link with it, for every writer of the status. A
             // failed-login lockout is `locked_until`, not a status, and keeps
@@ -1579,6 +1584,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 || rotates_hash
                 || writes_status
                 || holds_identity
+                || reviewed_unlock
                 || !kept.is_empty()
             {
                 let mut q = String::from("BEGIN TRANSACTION; ");
@@ -1612,6 +1618,24 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     "IF $standing IN {TOMBSTONE_STATUSES} {{ THROW '{TOMBSTONE_WRITE}'; }}; "
                 ));
                 slot += 2;
+                if reviewed_unlock {
+                    // N-029, N-030: the report is resolved with the write it
+                    // decides, and only an open one: a second reviewer writes
+                    // nothing. Both write the report row, so concurrent ones
+                    // conflict and the loser is retried and refused. The lock's
+                    // wipe is complete by now (the caller ran it first).
+                    q.push_str(&format!(
+                        "IF $standing == NONE {{ THROW '{CREDENTIAL_TARGET_MISSING}'; }}; \
+                         LET $resolved = (UPDATE type::record('account_lock_report', $report_id) \
+                             SET status = 'resolved', resolved_at = time::now(), \
+                                 resolved_by = $resolved_by, resolution_note = $resolution_note, \
+                                 outcome = $outcome, lock_incomplete = false \
+                             WHERE tenant_id = $tenant_id AND user_id = $id AND status = 'open' \
+                             RETURN VALUE status); \
+                         IF array::len($resolved) == 0 {{ THROW '{REPORT_NOT_OPEN}'; }}; "
+                    ));
+                    slot += 3;
+                }
                 if !kept.is_empty() {
                     q.push_str(&format!(
                         "LET $held = (SELECT username, email FROM type::record('user', $id) \
@@ -1767,6 +1791,13 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 "email_source",
                 input.email_vouched_by.unwrap_or(EmailSource::Owner).as_str(),
             ));
+            if let Some(resolution) = input.resolves_lock_report {
+                builder = builder
+                    .bind(("report_id", resolution.report_id.to_string()))
+                    .bind(("resolved_by", resolution.resolved_by.to_string()))
+                    .bind(("resolution_note", resolution.note))
+                    .bind(("outcome", resolution.outcome.as_str()));
+            }
             if let Some(password_hash) = input.password_hash {
                 builder = builder.bind(("password_hash", password_hash));
             }
@@ -1874,6 +1905,11 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         reason: "the account is locked by an open account-lock report; \
                                  resolve it with POST /api/v1/account-lock-reports/{id}/unlock"
                             .into(),
+                    }));
+                }
+                if thrown(&combined, REPORT_NOT_OPEN) {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: "the account-lock report is already resolved".into(),
                     }));
                 }
                 if thrown(&combined, ADDRESS_TAKEN) {

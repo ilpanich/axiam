@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::account_lock_report::UnlockOutcome;
+
 use super::email_address::{EmailProvenance, EmailSource};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -446,6 +448,20 @@ impl UserStatus {
     }
 }
 
+/// A reviewer's decision on an account-lock report, written together with the
+/// account change it decides ([`UpdateUser::resolves_lock_report`]).
+#[derive(Debug, Clone)]
+pub struct LockReportResolution {
+    /// The report, which must be open and about the account written.
+    pub report_id: Uuid,
+    /// The reviewer.
+    pub resolved_by: Uuid,
+    /// The reviewer's note.
+    pub note: Option<String>,
+    /// Where the reviewer sends the password reset.
+    pub outcome: UnlockOutcome,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
 pub struct UpdateUser {
     pub username: Option<String>,
@@ -486,11 +502,16 @@ pub struct UpdateUser {
     /// O-7c (wave-4 review, L4): set only by the reviewed unlock of an
     /// account-lock report (`POST /api/v1/account-lock-reports/{id}/unlock`),
     /// the one write that may set a `status` an account can act under (`Active`,
-    /// `PendingVerification`) while the account has an open report. Every other writer leaves it `false`, and the repository
-    /// refuses that write `409` inside its own transaction. Internal-only.
+    /// `PendingVerification`) while the account has an open report. Every other
+    /// writer leaves it `None`, and the repository refuses that write `409`
+    /// inside its own transaction.
+    ///
+    /// The repository resolves the report in the same transaction as the write,
+    /// and refuses the whole write (`409`) unless that report of this account is
+    /// still open, so of two reviewers only one changes anything. Internal-only.
     #[serde(skip)]
     #[schema(ignore = true)]
-    pub resolves_lock_report: bool,
+    pub resolves_lock_report: Option<LockReportResolution>,
     /// Set by a write whose `password_hash` is of a random value nobody holds
     /// (the lock and the unlock of an account-lock report). An account that had
     /// no password of its own still has none after it; one that had one is

@@ -8,6 +8,8 @@
 //! route) where a uniform 200 was expected.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use actix_web::{App, test, web};
@@ -16,7 +18,8 @@ use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
 use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
-use axiam_core::error::AxiamResult;
+use axiam_authz::types::{AccessDecision, AccessRequest};
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::account_lock_report::AccountLockReportStatus;
 use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
@@ -235,7 +238,17 @@ macro_rules! test_app {
             Arc::new(RecordingOutbox::default())
         )
     };
-    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr $(, $permits:ident)?) => {{
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            $recorder,
+            $gate,
+            $outbox,
+            Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+        )
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr, $authz:expr $(, $permits:ident)?) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
         $($permits = state.crypto_semaphore.clone();)?
         state.ssf.bind_outbox($outbox.clone() as Arc<dyn SsfOutbox>);
@@ -249,9 +262,7 @@ macro_rules! test_app {
                         as Arc<dyn axiam_api_rest::SessionValidator>,
                 ))
                 .app_data(web::Data::new(state))
-                .app_data(web::Data::new(
-                    Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
-                ))
+                .app_data(web::Data::new($authz))
                 .configure(|cfg| {
                     register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
                 }),
@@ -2558,6 +2569,168 @@ async fn l3_a_failed_unlock_leaves_the_report_open() {
     );
 }
 
+/// Allows everything; once armed, the authorization cache's invalidation
+/// succeeds `left` more times and then fails.
+struct FailingInvalidation {
+    left: AtomicIsize,
+}
+
+impl AuthzChecker for FailingInvalidation {
+    fn check_access<'a>(
+        &'a self,
+        request: &'a AccessRequest,
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<AccessDecision>> + Send + 'a>> {
+        let _ = request;
+        Box::pin(async { Ok(AccessDecision::Allow) })
+    }
+
+    fn invalidate_subject<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _subject_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>> {
+        let left = self.left.fetch_sub(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if left > 0 {
+                Ok(())
+            } else {
+                Err(AxiamError::Internal("invalidation unavailable".into()))
+            }
+        })
+    }
+}
+
+/// N-030: whatever step of the unlock fails, the account is never `Active`
+/// while its report is still open.
+#[actix_rt::test]
+async fn a_failing_step_never_leaves_an_active_account_with_an_open_report() {
+    for successes in [0, 1] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let checker = Arc::new(FailingInvalidation {
+            left: AtomicIsize::new(isize::MAX),
+        });
+        let app = test_app!(
+            f.db,
+            auth,
+            recorder,
+            axiam_core::models::reactor::noop_reactor_gate(),
+            Arc::new(RecordingOutbox::default()),
+            checker.clone() as Arc<dyn AuthzChecker>
+        );
+        change_own_email(&app, &f).await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let admin = admin_session(&app, &f).await;
+        let id = the_report(&app, &admin).await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        checker.left.store(successes, Ordering::SeqCst);
+
+        let resp = unlock_with(&app, &admin, &id, json!({ "outcome": "restore_previous" })).await;
+
+        let status = resp.status().as_u16();
+        let report = the_report(&app, &admin).await;
+        let account = SurrealUserRepository::new(f.db.clone())
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap();
+        assert!(
+            account.status != UserStatus::Active || report["status"] == "resolved",
+            "{successes}: an Active account with an open report"
+        );
+        if successes == 0 {
+            // Before the write: nothing moved, and the reviewer retries.
+            assert_ne!(status, 200);
+            assert_eq!(account.status, UserStatus::Locked);
+            assert_eq!(report["status"], "open");
+        } else {
+            // After the write: it is complete, and the late failure says so.
+            assert_eq!(status, 200, "{successes}");
+            assert_eq!(account.status, UserStatus::Active);
+            assert_eq!(report["status"], "resolved");
+            assert_eq!(report["lock_incomplete"], false);
+        }
+    }
+}
+
+/// N-029: of two reviewers unlocking one report at the same time with
+/// different outcomes, one wins completely and the other changes nothing.
+#[actix_rt::test]
+async fn of_two_concurrent_reviewers_one_wins_and_the_other_changes_nothing() {
+    for round in 0..4 {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let outbox = Arc::new(RecordingOutbox::default());
+        account_event_receiver(&f).await;
+        let gate = axiam_core::models::reactor::noop_reactor_gate();
+        let app = test_app!(f.db, auth, recorder, gate, outbox);
+        change_own_email(&app, &f).await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let admin = admin_session(&app, &f).await;
+        let id = the_report(&app, &admin).await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        recorder.sent.lock().unwrap().clear();
+        outbox.submitted.lock().unwrap().clear();
+
+        let mut outcomes = [
+            ("restore_previous", VICTIM_EMAIL),
+            ("reject_report", ATTACKER_EMAIL),
+        ];
+        if round % 2 == 1 {
+            outcomes.reverse();
+        }
+        let (a, b) = tokio::join!(
+            unlock_with(&app, &admin, &id, json!({ "outcome": outcomes[0].0 })),
+            unlock_with(&app, &admin, &id, json!({ "outcome": outcomes[1].0 })),
+        );
+        let statuses = [a.status().as_u16(), b.status().as_u16()];
+        let winner = match statuses {
+            [200, 409] => 0,
+            [409, 200] => 1,
+            other => panic!("round {round}: one 200 and one 409, got {other:?}"),
+        };
+        let (outcome, address) = outcomes[winner];
+
+        let report = the_report(&app, &admin).await;
+        assert_eq!(report["status"], "resolved");
+        assert_eq!(report["outcome"], outcome, "round {round}");
+        let account = SurrealUserRepository::new(f.db.clone())
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap();
+        assert_eq!(account.email, address, "round {round}");
+        assert_eq!(account.status, UserStatus::Active);
+        assert!(account.email_verified_at.is_some());
+        assert_eq!(
+            account.email_provenance.map(|p| (p.source, p.address)),
+            Some((EmailSource::Verification, address.to_owned()))
+        );
+        let sent = recorder.sent.lock().unwrap().clone();
+        let resets: Vec<&str> = sent
+            .iter()
+            .filter(|m| m.mail_type == MailType::PasswordReset)
+            .map(|m| m.to_address.as_str())
+            .collect();
+        assert_eq!(resets, [address], "round {round}");
+        assert_eq!(password_notices(&recorder.sent).len(), 1, "round {round}");
+        assert_eq!(
+            std::mem::take(&mut *outbox.submitted.lock().unwrap()),
+            [SsfEventType::AccountEnabled.uri()],
+            "round {round}"
+        );
+        for action in ["account.lock_report_resolved", "account.unlocked"] {
+            assert_eq!(audit_count(&f.db, f.tenant_id, action).await, 1, "{action}");
+        }
+    }
+}
+
 /// L5: a notice of a tombstoned tenant is unredeemable at once.
 #[actix_rt::test]
 async fn l5_a_tombstoned_tenants_notice_locks_nothing() {
@@ -2909,6 +3082,7 @@ async fn the_lock_and_the_unlock_hash_under_a_permit() {
         recorder,
         axiam_core::models::reactor::noop_reactor_gate(),
         Arc::new(RecordingOutbox::default()),
+        Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
         permits
     );
     change_own_email(&app, &f).await;

@@ -529,6 +529,14 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-15 — Finish the account-lock report
 
+> **EXECUTED** 2027-01-01 (T-592). `redeem_notice` reports to the provisioning sink after its commit. The unlock's
+> `update()` resolves the report in its own transaction and requires it open (`UpdateUser::resolves_lock_report`).
+> - **Failed before:** `provisioning_sink_test::an_account_lock_report_reports_the_locked_account` (no event);
+>   `email_change_report_test::of_two_concurrent_reviewers…` (two password-changed notices);
+>   `…::a_failing_step_never_leaves_an_active_account_with_an_open_report` (Active, report open).
+> - **Not foreseen:** `account-enabled` on unlock was already sent (#1111); it only gained the admin cause.
+>   Factors and sessions end before the transaction, so a losing reviewer has run that clean-up too.
+
 **Origin:** F-18. **Where:** axiam. **Size:** M. **Model:** Sonnet (small, with a transaction that is spelled out).
 
 **Do:** Notify the provisioning sink after the lock commits. Resolve the report and update the user in one transaction that requires the report to be open. Notify `account_enabled` on unlock.

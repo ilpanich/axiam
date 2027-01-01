@@ -42,7 +42,9 @@ In **one transaction** with spending the link:
 
 1. every other unused notice of the account is voided, so a chain of changes
    A → B → C cannot be walked back by a later link once A has reported;
-2. the account is locked (`status: Locked`);
+2. the account is locked (`status: Locked`), and once that has committed the
+   account is pushed to the tenant's
+   [outbound SCIM targets](../api/README.md#outbound-scim-targets), which deactivate it;
 3. the previous address is put back, marked verified. If that address now
    belongs to **another account** of the tenant it is **not** restored: the
    account keeps its current address, that address is marked **unverified**,
@@ -159,6 +161,11 @@ Before you decide, also look at:
 an optional `resolution_note` (the console requires one). It requires a console
 sign-in, and you cannot resolve a report about your own account.
 
+The report is resolved in the same database transaction that changes the
+account, and only while it is still open. If two reviewers act at once, one
+decision applies as a whole; the other gets `409` and changes neither the
+account nor the mail that is sent.
+
 You choose where the password-reset mail goes:
 
 | `outcome` | Meaning | Account address after the unlock |
@@ -192,9 +199,9 @@ to any address other than these two. The unlock:
   is sent: the status is kept with the erasure request and comes back when it is
   cancelled. After that the person uses *Forgot password*. You can activate the
   account on the user's page before that; the erasure still happens on its date;
-- marks the report **resolved**, recording you, your note and the outcome:
-  this is the **last** step, so an unlock that fails part-way leaves the report
-  open and you can simply retry;
+- marks the report **resolved**, recording you, your note and the outcome, in
+  the same transaction as the account change: an unlock that fails before that
+  leaves the account locked and the report open, and you can simply retry;
 - mails a password-reset link to the chosen address, and the notice that the
   password was changed.
 

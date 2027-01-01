@@ -8,6 +8,7 @@ use axiam_core::models::account_lock_report::{
     ADDRESS_HISTORY_DAYS, ADDRESS_HISTORY_MAX, AccountLockReport, AccountLockReportStatus,
     AddressChange, CreateEmailChangeNotice, EmailChangeNotice, NoticeRedemption, UnlockOutcome,
 };
+use axiam_core::provisioning::ProvisioningSink;
 use axiam_core::repository::{AccountLockReportRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
 use surrealdb::Connection;
@@ -177,6 +178,9 @@ pub struct SurrealAccountLockReportRepository<C: Connection> {
     /// The process's record caches, when enabled: the redemption writes the
     /// user row directly, so it forgets the cached copy itself (O-7b, L2).
     record_caches: Option<std::sync::Arc<RecordCaches>>,
+    /// The redemption locks the account with its own statement, so it reports
+    /// the change itself, as the user repository does for its writes.
+    provisioning_sink: Option<std::sync::Arc<dyn ProvisioningSink>>,
 }
 
 impl<C: Connection> Clone for SurrealAccountLockReportRepository<C> {
@@ -184,6 +188,7 @@ impl<C: Connection> Clone for SurrealAccountLockReportRepository<C> {
         Self {
             db: self.db.clone(),
             record_caches: self.record_caches.clone(),
+            provisioning_sink: self.provisioning_sink.clone(),
         }
     }
 }
@@ -194,6 +199,7 @@ impl<C: Connection> SurrealAccountLockReportRepository<C> {
         Self {
             db: db.into(),
             record_caches: None,
+            provisioning_sink: None,
         }
     }
 
@@ -203,6 +209,14 @@ impl<C: Connection> SurrealAccountLockReportRepository<C> {
     #[must_use]
     pub fn with_record_caches(mut self, caches: std::sync::Arc<RecordCaches>) -> Self {
         self.record_caches = Some(caches);
+        self
+    }
+
+    /// Report the account a redemption locked to `sink`, after the commit
+    /// (outbound SCIM). Give it the sink the user repository holds.
+    #[must_use]
+    pub fn with_provisioning_sink(mut self, sink: std::sync::Arc<dyn ProvisioningSink>) -> Self {
+        self.provisioning_sink = Some(sink);
         self
     }
 
@@ -430,14 +444,20 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         let Some(redeemed) = redeemed else {
             return Ok(NoticeRedemption::NotRedeemed);
         };
-        if let (Some(caches), Some(user_id)) = (
-            self.record_caches.as_deref(),
-            redeemed
-                .user_id
-                .as_deref()
-                .and_then(|id| Uuid::parse_str(id).ok()),
-        ) {
-            caches.forget_user(tenant_id, user_id);
+        if let Some(user_id) = redeemed
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            if let Some(caches) = self.record_caches.as_deref() {
+                caches.forget_user(tenant_id, user_id);
+            }
+            // Committed, so reported before the reads below, which can fail.
+            // The deliverer reads the row again, so a deleted account the lock
+            // left alone does no harm.
+            if let Some(sink) = &self.provisioning_sink {
+                sink.user_changed(tenant_id, user_id).await;
+            }
         }
 
         let notice = self

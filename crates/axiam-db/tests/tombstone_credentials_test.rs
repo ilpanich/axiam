@@ -8,9 +8,10 @@
 //! transaction, and no status write moves a `Deleted` or `Anonymized` row.
 
 use axiam_core::error::AxiamError;
+use axiam_core::models::account_lock_report::UnlockOutcome;
 use axiam_core::models::opaque::{CreateOpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite};
 use axiam_core::models::scim_token::CreateScimToken;
-use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::models::user::{CreateUser, LockReportResolution, UpdateUser, UserStatus};
 use axiam_core::repository::{OpaqueCredentialRepository, ScimTokenRepository, UserRepository};
 use axiam_db::repository::{
     SurrealOpaqueCredentialRepository, SurrealScimTokenRepository, SurrealUserRepository,
@@ -576,18 +577,7 @@ async fn l4_update_refuses_active_while_an_account_lock_report_is_open() {
     let tenant_id = Uuid::new_v4();
     let users = SurrealUserRepository::new(db.clone());
     let id = account(&db, tenant_id, "reported").await;
-    db.query(
-        "CREATE account_lock_report SET tenant_id = $t, user_id = $u, \
-         change_id = $c, old_email = 'old@example.com', new_email = 'new@example.com', \
-         changed_at = time::now(), reported_at = time::now(), status = 'open'",
-    )
-    .bind(("t", tenant_id.to_string()))
-    .bind(("u", id.to_string()))
-    .bind(("c", Uuid::new_v4().to_string()))
-    .await
-    .unwrap()
-    .check()
-    .unwrap();
+    let report_id = open_report(&db, tenant_id, id).await;
 
     // The account is still `Active` here (the lock raced this caller's read):
     // the write is refused all the same, and from `Locked` as well.
@@ -619,15 +609,88 @@ async fn l4_update_refuses_active_while_an_account_lock_report_is_open() {
         .unwrap();
     // The reviewed unlock is the one write that may.
     users
-        .update(
-            tenant_id,
-            id,
-            UpdateUser {
-                status: Some(UserStatus::Active),
-                resolves_lock_report: true,
-                ..Default::default()
-            },
-        )
+        .update(tenant_id, id, reviewed_unlock(report_id, None))
         .await
         .unwrap();
+}
+
+async fn open_report(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> Uuid {
+    let report_id = Uuid::new_v4();
+    db.query(
+        "CREATE type::record('account_lock_report', $id) SET tenant_id = $t, user_id = $u, \
+         change_id = $c, old_email = 'old@example.com', new_email = 'new@example.com', \
+         changed_at = time::now(), reported_at = time::now(), status = 'open'",
+    )
+    .bind(("id", report_id.to_string()))
+    .bind(("t", tenant_id.to_string()))
+    .bind(("u", user_id.to_string()))
+    .bind(("c", Uuid::new_v4().to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    report_id
+}
+
+/// The reviewed unlock's write: `Active`, resolving `report_id`, and the
+/// address `email` if one is given.
+fn reviewed_unlock(report_id: Uuid, email: Option<String>) -> UpdateUser {
+    UpdateUser {
+        status: Some(UserStatus::Active),
+        email,
+        resolves_lock_report: Some(LockReportResolution {
+            report_id,
+            resolved_by: Uuid::new_v4(),
+            note: None,
+            outcome: UnlockOutcome::RestorePrevious,
+        }),
+        ..Default::default()
+    }
+}
+
+/// N-029: the write that resolves a report requires it to be open, so of two
+/// writes running at once one lands and the other changes nothing. A report of
+/// another account resolves nothing either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_concurrent_resolutions_one_writes_and_the_other_changes_nothing() {
+    let db = setup().await;
+    let tenant_id = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    for round in 0..8 {
+        let id = account(&db, tenant_id, &format!("raced{round}")).await;
+        users
+            .update(tenant_id, id, status(UserStatus::Locked))
+            .await
+            .unwrap();
+        let report_id = open_report(&db, tenant_id, id).await;
+        let other = open_report(&db, tenant_id, Uuid::new_v4()).await;
+        let refused = users
+            .update(tenant_id, id, reviewed_unlock(other, None))
+            .await;
+        assert!(
+            matches!(refused, Err(AxiamError::Conflict { .. })),
+            "{refused:?}"
+        );
+
+        let write = |address: String| {
+            let users = users.clone();
+            let input = reviewed_unlock(report_id, Some(address));
+            tokio::spawn(async move { users.update(tenant_id, id, input).await })
+        };
+        let addresses = [
+            format!("a{round}@example.com"),
+            format!("b{round}@example.com"),
+        ];
+        let (a, b) = tokio::join!(write(addresses[0].clone()), write(addresses[1].clone()));
+        let results = [a.unwrap(), b.unwrap()];
+        let winners: Vec<usize> = (0..2).filter(|i| results[*i].is_ok()).collect();
+        assert_eq!(winners.len(), 1, "round {round}: {results:?}");
+        assert!(
+            matches!(results[1 - winners[0]], Err(AxiamError::Conflict { .. })),
+            "round {round}: {results:?}"
+        );
+        let now = users.get_by_id(tenant_id, id).await.unwrap();
+        assert_eq!(now.email, addresses[winners[0]], "round {round}");
+        assert_eq!(now.status, UserStatus::Active);
+    }
 }

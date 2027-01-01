@@ -9,15 +9,18 @@
 
 use std::sync::Arc;
 
+use axiam_core::models::account_lock_report::CreateEmailChangeNotice;
 use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::group::{CreateGroup, UpdateGroup};
 use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, UserStatus};
 use axiam_core::provisioning::{ProvisioningEvent, RecordingProvisioningSink};
-use axiam_core::repository::{GroupRepository, ServiceAccountRepository, UserRepository};
+use axiam_core::repository::{
+    AccountLockReportRepository, GroupRepository, ServiceAccountRepository, UserRepository,
+};
 use axiam_db::repository::{
-    SurrealAccountDeletionRepository, SurrealGroupRepository, SurrealServiceAccountRepository,
-    SurrealUserRepository,
+    SurrealAccountDeletionRepository, SurrealAccountLockReportRepository, SurrealGroupRepository,
+    SurrealServiceAccountRepository, SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use chrono::{Duration, Utc};
@@ -342,6 +345,42 @@ async fn a_repository_without_a_sink_and_its_clones_behave_as_before() {
     let clone = bound.clone();
     let user = clone.create(new_user(tenant, "bob")).await.unwrap();
     assert_eq!(sink.events(), vec![user_event(tenant, user.id)]);
+}
+
+/// F-18: the "this was not me" lock writes the user row with its own statement,
+/// and reports it like every other status write.
+#[tokio::test]
+async fn an_account_lock_report_reports_the_locked_account() {
+    let f = fixture().await;
+    let user = f.users.create(new_user(f.tenant, "alice")).await.unwrap();
+    let reports = SurrealAccountLockReportRepository::new(f.db.clone())
+        .with_provisioning_sink(f.sink.clone());
+    let hash = format!("{}{}", digest(), digest());
+    let notice = reports
+        .create_notice(CreateEmailChangeNotice {
+            tenant_id: f.tenant,
+            user_id: user.id,
+            old_email: "old@example.com".into(),
+            new_email: user.email.clone(),
+            token_hash: hash.clone(),
+            expires_at: Utc::now() + Duration::days(7),
+        })
+        .await
+        .unwrap();
+    f.sink.clear();
+
+    // A link that redeems nothing reports nothing.
+    reports
+        .redeem_notice(f.tenant, notice.id, &"0".repeat(64))
+        .await
+        .unwrap();
+    assert!(f.sink.events().is_empty());
+
+    reports
+        .redeem_notice(f.tenant, notice.id, &hash)
+        .await
+        .unwrap();
+    assert_eq!(f.sink.events(), vec![user_event(f.tenant, user.id)]);
 }
 
 // ---------------------------------------------------------------------------

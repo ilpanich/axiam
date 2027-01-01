@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is mentioned in `metadata.unrelated_token` and is never the actor. An Art. 15 export of an organization-level user
   reads the logs of all the organization's tenants. **Check** your notification rules and log exports: see the
   upgrade notes in the deployment guide.
+- Reporting an email change ("this was not me") now pushes the locked account to outbound SCIM targets at once;
+  before, they kept it active until the daily reconciliation. The reviewer's unlock writes the account and
+  resolves the report in one step: of two reviewers only one changes anything and the other gets `409`, and a
+  failure part-way leaves the account locked and the report open.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

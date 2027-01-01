@@ -1938,6 +1938,9 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 
 ## Upgrading from 1.9.0 to 1.10.0
 
+- **Account-lock reports and SCIM.** A reported account is pushed to outbound SCIM targets as soon as it is
+  locked, and deactivated there. **Act** if a downstream application relied on the account staying active
+  until a reviewer had decided.
 - **Compressed request bodies are refused.** A REST request whose `Content-Encoding` is not `identity` gets
   `415`. **Act** if a client, a SCIM provider or a gateway in front of AXIAM compresses request bodies:
   turn that off. Responses were not compressed before and are not now.

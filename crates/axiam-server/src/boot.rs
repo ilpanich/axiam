@@ -3901,7 +3901,8 @@ where
             password_reset_service: password_reset_service.clone(),
             account_lock_report_repo: {
                 let repo =
-                    axiam_db::SurrealAccountLockReportRepository::new(pool.handle_for_repo());
+                    axiam_db::SurrealAccountLockReportRepository::new(pool.handle_for_repo())
+                        .with_provisioning_sink(provisioning_sink.clone());
                 // O-7b: the redemption writes the user row, so it forgets the
                 // cached copy the user repository would otherwise serve.
                 match &record_caches {

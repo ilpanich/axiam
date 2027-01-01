@@ -99,12 +99,12 @@ fn the_ciba_ping_kind_and_the_mail_notifier_are_wired() {
 /// D-57: the user and group repositories report to one shared sink. Every
 /// production construction that can write a provisioned field carries it —
 /// the two repositories every service clones, the directory mapper's group
-/// repository (a directory-sourced membership is a write) and the GDPR
-/// deletion request's repository (it sets the status). The sink is bound to the
-/// SCIM provisioner exactly once.
+/// repository (a directory-sourced membership is a write), the GDPR deletion
+/// request's repository and the account-lock report's (both set the status).
+/// The sink is bound to the SCIM provisioner exactly once.
 #[test]
 fn the_provisioning_sink_reaches_every_repository_that_writes_a_provisioned_field() {
-    assert_eq!(code_occurrences("with_provisioning_sink("), 4);
+    assert_eq!(code_occurrences("with_provisioning_sink("), 5);
     assert_eq!(code_occurrences("provisioning_sink.bind("), 1);
     assert_eq!(
         code_occurrences("Late<dyn axiam_core::provisioning::ProvisioningSink>"),

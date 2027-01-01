@@ -695,6 +695,17 @@ pub fn branch_node_id(tenant_id: Uuid, kind: NetworkSegmentKind) -> Uuid {
     reserved_node_id(tenant_id, &format!("{NETWORK_ROOT_PATH}/{}", kind.branch()))
 }
 
+/// Whether `id` is the tenant's `/network` root or one of its branches. They
+/// belong to every tenant, but are stored only with the first segment, so a role
+/// may be assigned there before a row exists.
+#[must_use]
+pub fn is_fixed_network_node(tenant_id: Uuid, id: Uuid) -> bool {
+    id == network_root_id(tenant_id)
+        || [NetworkSegmentKind::Access, NetworkSegmentKind::Quarantine]
+            .into_iter()
+            .any(|kind| id == branch_node_id(tenant_id, kind))
+}
+
 /// The id of the site `site_key` under the branch of `kind`.
 #[must_use]
 pub fn site_node_id(tenant_id: Uuid, kind: NetworkSegmentKind, site_key: &str) -> Uuid {
@@ -1118,6 +1129,22 @@ mod tests {
             None
         );
         assert_eq!(select_placement(&segs, &[true], &[true; 3]), None);
+    }
+
+    #[test]
+    fn only_the_root_and_the_branches_of_the_tenant_are_fixed() {
+        use NetworkSegmentKind::{Access, Quarantine};
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for id in [
+            network_root_id(a),
+            branch_node_id(a, Access),
+            branch_node_id(a, Quarantine),
+        ] {
+            assert!(is_fixed_network_node(a, id));
+            assert!(!is_fixed_network_node(b, id));
+        }
+        assert!(!is_fixed_network_node(a, site_node_id(a, Access, "hq")));
+        assert!(!is_fixed_network_node(a, Uuid::new_v4()));
     }
 
     #[test]

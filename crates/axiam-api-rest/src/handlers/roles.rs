@@ -3,6 +3,7 @@
 use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::group::Group;
+use axiam_core::models::network::is_fixed_network_node;
 use axiam_core::models::role::{
     AssignmentScope, CreateRole, Role, RoleAssignment, UpdateRole, default_inherit,
 };
@@ -640,8 +641,11 @@ async fn pre_assign_and_scope<C: Connection + Clone>(
     inherit: Option<bool>,
 ) -> Result<AssignmentScope, AxiamApiError> {
     // H-128: an assignment names a resource of the acting tenant or none.
-    // Looked up before anybody is asked to approve it.
-    if let Some(resource_id) = resource_id {
+    // Looked up before anybody is asked to approve it. `/network` and its
+    // branches are the tenant's before their rows exist.
+    if let Some(resource_id) = resource_id
+        && !is_fixed_network_node(principal.tenant_id, resource_id)
+    {
         state
             .resource_repo
             .get_by_id(principal.tenant_id, resource_id)

@@ -2292,7 +2292,8 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Request deadline, directory identifiers, dangling resource ids.** A REST request still running after 300 s is
   answered `503` with the HTTP database engine too (`AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS`; `0` restores no bound).
   A free-text directory identifier that differs from the stored one only in case is now another entry. Assigning a
-  role or creating a scope on a resource id the tenant does not have is `404`. **Act** if a request of yours
+  role or creating a scope on a resource id the tenant does not have is `404`; a role at `/network` or one of its two
+  branches can be assigned before the first segment exists. **Act** if a request of yours
   legitimately runs longer than five minutes, if your directory's identifier attribute is free text and changed its
   case (link those accounts again), or if automation sends resource ids that do not exist. Set `host:port` entries
   in `AXIAM__PKI__SSRF_ALLOWED_HOSTS` only once every replica runs 1.10.0: an older one refuses the host.

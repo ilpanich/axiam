@@ -969,6 +969,8 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > `an_assignment_to_a_resource_…_is_refused` (204), `a_scope_under_a_resource_…_is_refused` (201),
 > `a_rest_request_is_bounded_with_either_database_engine`, `a_plaintext_listener_…_without_spinning` (994 ms CPU in 1 s).
 > H-130 is text: the OpenAPI spec picks it up at the contract freeze. No migration.
+> Corrected at the wave 2 gate: the H-128 check also refused a role at `/network` before the first segment was stored
+> (`network_routes_test`, 404 for 204). The root and its two branches are exempt (`is_fixed_network_node`).
 
 **Origin:** H-037, H-064, H-082, H-086, H-100, H-103, H-114, H-128, H-129, H-130. **Where:** axiam. **Size:** M. **Model:** Sonnet (as TA-28).
 

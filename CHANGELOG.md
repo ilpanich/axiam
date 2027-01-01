@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use AXIAM itself in the person's name, with their permissions, whatever scopes are listed. The
   documentation of the audience interlock (D3) says the same: a client that sends no `resource` gets an
   `axiam:user` token. No behaviour changes.
+- A tenant's mail server can no longer hold back other tenants' mail. A server that accepted the connection and
+  then stayed silent held the one mail sender without end. One SMTP exchange now lasts at most 60 seconds, a few
+  sends run at a time and at most one per tenant, and the wait before a retry holds up no other mail. The broker
+  gets one new queue, `axiam.mail.outbound.deferred`
+  ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
 
 ## [1.9.0] - 2026-12-31
 

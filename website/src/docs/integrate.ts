@@ -483,6 +483,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ["axiam.audit.events", "Audit ingestion, off the request hot path.", "`axiam.audit.events.dlq`"],
           ["axiam.notifications", "Notification-rule delivery.", "—"],
           ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "— (a failed mail is dropped)"],
+          ["axiam.mail.outbound.deferred", "Mail waiting for its tenant's turn. Nothing consumes it; a message goes back after 5 seconds.", "`axiam.mail.outbound` (by design)"],
           ["axiam.webhook", "Webhook delivery.", "`axiam.webhook.dlq`"],
           [
             "axiam.webhook.retry",

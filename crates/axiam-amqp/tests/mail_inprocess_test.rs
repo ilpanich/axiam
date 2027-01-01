@@ -164,3 +164,95 @@ async fn a_failing_message_is_retried_in_process_then_leaves_one_audit_row() {
         "the exhausting attempt is the {MAX_RETRIES}th: {meta}"
     );
 }
+
+/// A listener that accepts and says nothing; reports each accept.
+async fn silent_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            held.push(socket);
+            let _ = tx.send(());
+        }
+    });
+    (port, rx)
+}
+
+/// V-01 (T-582): a tenant chooses its SMTP server. One that stays silent holds
+/// that tenant's mail only, not another's.
+#[tokio::test]
+async fn one_tenants_silent_server_does_not_hold_anothers_mail() {
+    let db = setup_db().await;
+    let egress =
+        EmailEgress::new(axiam_email::egress::AddressPolicy::new().admitting_loopback_for_tests());
+    let (port_a, mut accepts_a) = silent_server().await;
+    let (port_b, mut accepts_b) = silent_server().await;
+    let mut parties = Vec::new();
+    for (name, port) in [("a", port_a), ("b", port_b)] {
+        let (org_id, tenant_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let user_id = {
+            use axiam_core::repository::UserRepository;
+            SurrealUserRepository::new(db.clone())
+                .create(axiam_core::models::user::CreateUser {
+                    tenant_id,
+                    username: name.into(),
+                    email: format!("{name}@example.com"),
+                    password: axiam_test_support::test_password(),
+                    metadata: None,
+                })
+                .await
+                .unwrap()
+                .id
+        };
+        SurrealEmailConfigRepository::new(db.clone(), email_key().into())
+            .set_org_config(
+                org_id,
+                SetOrgEmailConfig {
+                    enabled: true,
+                    from_name: "Test".into(),
+                    from_email: "test@example.com".into(),
+                    reply_to: None,
+                    provider: ProviderConfig::Smtp(SmtpConfig {
+                        host: "127.0.0.1".into(),
+                        port,
+                        username: "user".into(),
+                        password: axiam_test_support::test_password(),
+                        starttls: true,
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        parties.push((org_id, tenant_id, user_id));
+    }
+
+    let (publisher, queue) = in_process_mail_channel();
+    let _worker = spawn_in_process_mail_worker(
+        queue,
+        egress,
+        SurrealEmailConfigRepository::new(db.clone(), email_key().into()),
+        SurrealAuditLogRepository::new(db.clone()),
+        SurrealUserRepository::new(db.clone()),
+        SurrealEmailTemplateRepository::new(db.clone()),
+        SurrealTenantRepository::new(db.clone()),
+        SurrealOrganizationRepository::new(db.clone()),
+        SurrealAccountLockReportRepository::new(db.clone()),
+        |_attempt| Duration::from_millis(5),
+    );
+    for (org_id, tenant_id, user_id) in parties {
+        publisher
+            .publish(message(org_id, tenant_id, user_id))
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(20), accepts_a.recv())
+        .await
+        .expect("tenant A's mail is attempted");
+    // Well inside A's 60 s deadline: B does not wait for it.
+    tokio::time::timeout(Duration::from_secs(10), accepts_b.recv())
+        .await
+        .expect("V-01: tenant A's silent server holds tenant B's mail");
+}

@@ -3017,6 +3017,10 @@ where
     // consumer's sends and the management routes' save check and test send.
     let email_outbound = email_egress(&config);
 
+    // The AMQP mail consumer's stop signal and task, for the teardown.
+    let (mail_stop_tx, mail_stop_rx) = tokio::sync::watch::channel(false);
+    let mut mail_consumer_task = None;
+
     // Spawn the mail consumer on a background task (D-14): the AMQP consumer
     // with the broker, the in-process worker without it (G-8, D-59).
     // Only spawned when AXIAM__AUTH__EMAIL_ENCRYPTION_KEY is present; otherwise
@@ -3047,8 +3051,12 @@ where
             let (mail_signer, mail_gate) = internal_queues
                 .clone()
                 .expect("the broker profile resolves the AMQP signing key");
-            tokio::spawn(async move {
-                axiam_amqp::start_mail_consumer(
+            let mut stop = mail_stop_rx.clone();
+            mail_consumer_task = Some(tokio::spawn(async move {
+                axiam_amqp::start_mail_consumer_until(
+                    async move {
+                        let _ = stop.wait_for(|stop| *stop).await;
+                    },
                     mail_amqp,
                     mail_channel,
                     mail_gate,
@@ -3063,8 +3071,11 @@ where
                     mail_notice_repo,
                 )
                 .await;
-                died.raise("AMQP mail consumer");
-            });
+                // Asked to stop, it did not die.
+                if !*mail_stop_rx.borrow() {
+                    died.raise("AMQP mail consumer");
+                }
+            }));
         } else if let Some(queue) = mail_queue {
             axiam_amqp::spawn_in_process_mail_worker_default(
                 queue,
@@ -4240,6 +4251,9 @@ where
     // this instance must not start work beside it. (After a lost lease the
     // lease-loss stop sent it at the loss as detected; sending it again is a no-op.)
     cleanup_shutdown_tx.send_replace(true);
+    // The mail consumer takes no further mail; the sends that run are waited
+    // for below, beside the outbound queues.
+    mail_stop_tx.send_replace(true);
 
     // The REST listener has stopped: stop gRPC after it, and wait for it before
     // the audit drain below, so a call that audits through gRPC is not cut off
@@ -4276,7 +4290,16 @@ where
     // still enqueue one, and a refused enqueue writes its own row), and the rows
     // go straight to the repository, so this runs before the audit drain and
     // within its own bound.
-    let unfinished = outbound_shutdown.stop(budget.outbound).await;
+    // A mail send still running at the bound is cut; the broker delivers its
+    // message again.
+    let mail_stopped = async {
+        if let Some(task) = mail_consumer_task
+            && tokio::time::timeout(budget.outbound, task).await.is_err()
+        {
+            tracing::warn!("mail was still being sent at the stop; it is delivered again");
+        }
+    };
+    let (unfinished, ()) = tokio::join!(outbound_shutdown.stop(budget.outbound), mail_stopped);
     if !unfinished.is_empty() {
         tracing::error!(
             deadline_secs = budget.outbound.as_secs_f64(),

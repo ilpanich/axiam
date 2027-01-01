@@ -5,6 +5,11 @@
 //! renders the HTML-safe body via [`render_email`] (D-18), and sends via
 //! [`EmailService`].
 //!
+//! A few sends run at a time and at most one per tenant, so a tenant's slow
+//! mail server delays that tenant's mail only (V-01, T-582). What a tenant has
+//! beyond [`MAIL_HELD_PER_TENANT`], or what waited [`MAIL_MAX_WAIT`] for its
+//! turn, goes back to the broker through `axiam.mail.outbound.deferred`.
+//!
 //! On transient send failure the message is re-published with an
 //! incremented `attempt_count` for backoff retry.  After
 //! [`MAX_RETRIES`] exhausted attempts the message is dropped and a
@@ -16,9 +21,13 @@ use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, InternalSigner, MAIL_PURPOSE, Rejection, rejection_audit_entry,
 };
+use crate::mail_inprocess::{MailAttempt, Repos};
 use crate::mail_publisher::seal_mail;
+use crate::mail_schedule::Schedule;
 use crate::messages::{MailType, OutboundMailMessage};
+use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::email_template::TemplateKind;
@@ -32,9 +41,15 @@ use axiam_email::template::{TemplateContext, render_email, resolve_template};
 use futures_lite::StreamExt;
 use lapin::BasicProperties;
 use lapin::Channel;
-use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions};
+use lapin::message::Delivery;
+use lapin::options::{
+    BasicAckOptions, BasicCancelOptions, BasicConsumeOptions, BasicNackOptions, BasicQosOptions,
+};
 use lapin::types::FieldTable;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 /// Maximum number of delivery attempts before a message is dropped.
 ///
@@ -42,6 +57,31 @@ use tracing::{error, info, warn};
 /// `MAX_RETRIES - 1`. On the `MAX_RETRIES`-th attempt failure the message
 /// is nacked, which drops it, and `email.delivery_failed` is written.
 pub const MAX_RETRIES: u32 = 3;
+
+/// Deliveries the consumer holds unacknowledged at most: its channel's
+/// prefetch. Larger than the broker default of the other consumers, so that one
+/// tenant's mail cannot fill the window.
+const MAIL_PREFETCH: u16 = 256;
+
+/// Deliveries of one tenant held at once: waiting, being sent or backing off.
+pub const MAIL_HELD_PER_TENANT: usize = 32;
+
+/// The longest a delivery waits for its tenant's turn before it goes back to
+/// the broker. With the send deadline and the backoff it keeps every delivery
+/// far inside the broker's acknowledgement timeout (30 minutes by default).
+pub const MAIL_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// A mail this old is not deferred again but given up: a tenant whose server
+/// cannot keep up does not grow the queue for ever. The same as the default age
+/// the internal-queue gate admits a message for.
+const MAIL_MAX_DEFERRED_AGE_HOURS: i64 = 24;
+
+/// `error_class` of the audit row for such a mail.
+const MAIL_BACKLOG_CLASS: &str = "backlog_expired";
+
+/// The wait before a delivery whose copy could not be published is returned,
+/// so that it does not come back in a tight loop.
+const MAIL_REQUEUE_PAUSE: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
 // Retry backoff (SECHRD-08 / D-05d)
@@ -51,10 +91,9 @@ pub const MAX_RETRIES: u32 = 3;
 // the only in-repo backoff precedent (`axiam-api-rest/src/webhook.rs`'s
 // `initial_delay * multiplier.powi((attempt - 1) as i32)` shape). No RabbitMQ
 // delayed-exchange plugin or TTL+DLX parking-lot is introduced — the "no new
-// infra" constraint (25-RESEARCH.md Pitfall 6 / Assumptions Log A2). Note the
-// single-consumer throughput tradeoff already flagged there: the consumer
-// loop blocks on `tokio::time::sleep` for the backoff duration before
-// republishing, so a burst of failing sends serializes through this delay.
+// infra" constraint (25-RESEARCH.md Pitfall 6 / Assumptions Log A2). The wait
+// runs in its own task, holding the unacknowledged original: no send slot and
+// no other mail waits for it (V-01).
 
 /// Initial backoff delay (seconds) applied before the first retry republish.
 const MAIL_RETRY_INITIAL_DELAY_SECS: f64 = 10.0;
@@ -612,43 +651,165 @@ where
     None
 }
 
-/// Publish a retry copy, declaring the mail queues again if they are gone.
+/// Publish a copy to `queue`, declaring the mail queues again if they are gone.
 async fn republish_mail(
     amqp: &Arc<AmqpManager>,
     publisher: &PublishChannels,
+    queue: &str,
     payload: &[u8],
 ) -> Result<(), AmqpError> {
     let properties = BasicProperties::default().with_delivery_mode(2);
-    let queue = queues::MAIL_OUTBOUND;
     let mut published = publisher
         .publish(queue, payload, properties.clone())
         .await?;
     if published == Published::Unroutable {
-        warn!("Mail queue is gone - declaring it again");
+        warn!(queue, "Mail queue is gone - declaring it again");
         amqp.restore_queues(mail_queues()).await;
         published = publisher.publish(queue, payload, properties).await?;
     }
-    confirm::require_queued(published, "mail retry")
+    confirm::require_queued(published, "mail copy")
 }
 
 // ---------------------------------------------------------------------------
-// AMQP consumer loop
+// AMQP consumer
 // ---------------------------------------------------------------------------
+
+/// What the consumer's tasks share.
+struct Worker<M> {
+    amqp: Arc<AmqpManager>,
+    /// For the copies. Not on the consumer's channel: an error there ends the
+    /// consumer.
+    publisher: PublishChannels,
+    signer: InternalSigner,
+    attempts: M,
+    /// Set when the consumer is told to stop: waits are cut short and nothing
+    /// new is published.
+    stopping: watch::Receiver<bool>,
+}
+
+/// An admitted delivery and the message inside it.
+struct Job {
+    delivery: Delivery,
+    msg: OutboundMailMessage,
+}
+
+/// What a finished task tells the loop.
+enum Done {
+    /// The send of a job is over.
+    Sent {
+        job: Box<Job>,
+        outcome: Result<SendOutcome, SendError>,
+    },
+    /// The tenant holds one delivery fewer.
+    Released(Uuid),
+}
+
+impl<M: MailAttempt> Worker<M> {
+    async fn send(self: Arc<Self>, job: Box<Job>) -> Done {
+        let outcome = self.attempts.attempt(&job.msg).await;
+        Done::Sent { job, outcome }
+    }
+
+    /// Wait out the backoff, then queue the retry copy.
+    async fn retry(self: Arc<Self>, job: Box<Job>) -> Done {
+        let mut retry = job.msg.clone();
+        retry.attempt_count += 1;
+
+        // SECHRD-08 / D-05d: no zero-delay hot-retry loop against a
+        // possibly-down SMTP relay.
+        info!(
+            attempt = retry.attempt_count,
+            delay_secs = backoff_delay_secs(retry.attempt_count),
+            "Backing off before mail retry republish"
+        );
+        if self.pause(default_retry_delay(retry.attempt_count)).await {
+            self.move_to(queues::MAIL_OUTBOUND, job.delivery, &retry)
+                .await;
+        }
+        Done::Released(job.msg.tenant_id)
+    }
+
+    /// Give a delivery the consumer cannot take yet back to the broker.
+    async fn defer(self: Arc<Self>, job: Box<Job>) -> Done {
+        let age = chrono::Utc::now() - job.msg.enqueued_at;
+        if age > chrono::Duration::hours(MAIL_MAX_DEFERRED_AGE_HOURS) {
+            error!(
+                tenant_id = %job.msg.tenant_id,
+                mail_type = ?job.msg.mail_type,
+                "mail waited too long for its tenant's turn - giving it up"
+            );
+            self.attempts.give_up(&job.msg, MAIL_BACKLOG_CLASS).await;
+            nack(&job.delivery, false).await;
+        } else {
+            self.move_to(queues::MAIL_OUTBOUND_DEFERRED, job.delivery, &job.msg)
+                .await;
+        }
+        Done::Released(job.msg.tenant_id)
+    }
+
+    /// Sleep `delay`; `false` if the consumer was told to stop meanwhile.
+    async fn pause(&self, delay: Duration) -> bool {
+        let mut stopping = self.stopping.clone();
+        tokio::select! {
+            () = tokio::time::sleep(delay) => true,
+            Ok(_) = stopping.wait_for(|stop| *stop) => false,
+        }
+    }
+
+    /// Queue `msg` on `queue`, sealed anew (fresh nonce and `issued_at`), and
+    /// only then acknowledge the delivery it came from. If the connection is
+    /// lost before the confirm of a copy that is queued, the mail is sent twice.
+    async fn move_to(&self, queue: &str, delivery: Delivery, msg: &OutboundMailMessage) {
+        let queued = match seal_mail(&self.signer, msg) {
+            Ok(payload) => republish_mail(&self.amqp, &self.publisher, queue, &payload).await,
+            Err(e) => Err(AmqpError::Publish(e.to_string())),
+        };
+        match queued {
+            Ok(()) => ack(&delivery).await,
+            // The original comes again.
+            Err(e) => {
+                error!(error = %e, queue, "Failed to re-publish a mail");
+                if self.pause(MAIL_REQUEUE_PAUSE).await {
+                    nack(&delivery, true).await;
+                }
+            }
+        }
+    }
+}
+
+async fn ack(delivery: &Delivery) {
+    if let Err(e) = delivery.acker.ack(BasicAckOptions::default()).await {
+        error!(error = %e, delivery_tag = delivery.delivery_tag, "Failed to ack mail delivery");
+    }
+}
+
+/// Without `requeue` the broker drops the message: see
+/// `AmqpManager::declare_queues`.
+async fn nack(delivery: &Delivery, requeue: bool) {
+    let options = BasicNackOptions {
+        requeue,
+        ..BasicNackOptions::default()
+    };
+    if let Err(e) = delivery.acker.nack(options).await {
+        error!(error = %e, delivery_tag = delivery.delivery_tag, "Failed to nack mail delivery");
+    }
+}
 
 /// Start consuming outbound mail from `axiam.mail.outbound`.
 ///
-/// Mirrors the `start_audit_consumer` loop pattern. On valid message delivery
-/// failure, re-publishes with incremented `attempt_count` for backoff retry
-/// (D-14). On exhaustion, nacks, which drops the mail, and writes `email.delivery_failed`
-/// audit (D-14, D-16). HTML body is always rendered via `render_email` for
-/// HTML-safety (D-18).
+/// On a delivery failure the message is re-published with incremented
+/// `attempt_count` for backoff retry (D-14). On exhaustion, nacks, which drops
+/// the mail, and writes `email.delivery_failed` audit (D-14, D-16). HTML body is
+/// always rendered via `render_email` for HTML-safety (D-18).
 ///
 /// SEC-055: The `user_repo` is used to resolve the actual recipient email
 /// address from `user_id + tenant_id`, preventing recipient hijacking via
 /// a tampered `to_address` field in the AMQP message.
 ///
 /// SA-14 (N3): every delivery passes [`open_mail_delivery`] first (`gate`),
-/// and a retry copy is re-sealed with `signer` — fresh nonce and `issued_at`.
+/// and a copy is re-sealed with `signer` — fresh nonce and `issued_at`.
+///
+/// Returns when the broker cancels the consumer or closes its channel.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
     amqp: Arc<AmqpManager>,
@@ -672,14 +833,66 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
     O: OrganizationRepository + 'static,
     L: AccountLockReportRepository + 'static,
 {
+    start_mail_consumer_until(
+        std::future::pending(),
+        amqp,
+        channel,
+        gate,
+        signer,
+        egress,
+        email_config_repo,
+        audit_repo,
+        user_repo,
+        template_repo,
+        tenant_repo,
+        org_repo,
+        notice_repo,
+    )
+    .await;
+}
+
+/// [`start_mail_consumer`] that also returns once `stop` resolves: it takes no
+/// further delivery and lets the sends that run finish and be acknowledged.
+/// Everything else stays unacknowledged, so the broker delivers it again after
+/// the channel is gone.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_mail_consumer_until<E, A, U, T, N, O, L>(
+    stop: impl Future<Output = ()> + Send,
+    amqp: Arc<AmqpManager>,
+    channel: Channel,
+    gate: InternalQueueGate,
+    signer: InternalSigner,
+    egress: EmailEgress,
+    email_config_repo: E,
+    audit_repo: A,
+    user_repo: U,
+    template_repo: T,
+    tenant_repo: N,
+    org_repo: O,
+    notice_repo: L,
+) where
+    E: EmailConfigRepository + 'static,
+    A: AuditLogRepository + 'static,
+    U: UserRepository + 'static,
+    T: EmailTemplateRepository + 'static,
+    N: TenantRepository + 'static,
+    O: OrganizationRepository + 'static,
+    L: AccountLockReportRepository + 'static,
+{
     info!("Starting mail AMQP consumer");
 
-    // For the retry copies. Not on `channel`: an error there ends the consumer.
-    let publisher = PublishChannels::of(Arc::clone(&amqp));
+    const TAG: &str = "axiam-mail-consumer";
+    if let Err(e) = channel
+        .basic_qos(MAIL_PREFETCH, BasicQosOptions::default())
+        .await
+    {
+        error!(error = %e, "Failed to start mail consumer");
+        return;
+    }
     let mut consumer = match channel
         .basic_consume(
             queues::MAIL_OUTBOUND.into(),
-            "axiam-mail-consumer".into(),
+            TAG.into(),
             BasicConsumeOptions::default(),
             FieldTable::default(),
         )
@@ -692,130 +905,138 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
         }
     };
 
-    while let Some(delivery_result) = consumer.next().await {
-        let delivery = match delivery_result {
-            Ok(d) => d,
-            Err(e) => {
-                // lapin reports a closed channel once and then nothing.
-                error!(error = %e, "Mail consumer channel is closed");
-                break;
+    let (stop_tx, stopping) = watch::channel(false);
+    let worker = Arc::new(Worker {
+        publisher: PublishChannels::of(Arc::clone(&amqp)),
+        amqp,
+        signer,
+        attempts: Repos {
+            egress,
+            email_config: email_config_repo,
+            audit: audit_repo,
+            user: user_repo,
+            template: template_repo,
+            tenant: tenant_repo,
+            org: org_repo,
+            notices: notice_repo,
+        },
+        stopping,
+    });
+    let mut schedule: Schedule<Box<Job>> = Schedule::new();
+    let mut tasks: JoinSet<Done> = JoinSet::new();
+    let mut consuming = true;
+    let mut stopped = false;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::pin!(stop);
+
+    loop {
+        if !stopped {
+            while let Some((_, job)) = schedule.start() {
+                tasks.spawn(Arc::clone(&worker).send(job));
             }
-        };
+        }
+        if tasks.is_empty() && (stopped || (!consuming && !schedule.has_waiting())) {
+            break;
+        }
 
-        let tag = delivery.delivery_tag;
-
-        // Verify and decode. A refused message → nack requeue:false (dropped);
-        // the refusal is already audited.
-        let msg: OutboundMailMessage = match open_mail_delivery(
-            &delivery.data,
-            &gate,
-            &audit_repo,
-            chrono::Utc::now(),
-            delivery.redelivered,
-        )
-        .await
-        {
-            Some(m) => m,
-            None => {
-                warn!(delivery_tag = tag, "Mail message refused, nacking");
-                let _ = delivery
-                    .acker
-                    .nack(BasicNackOptions {
-                        requeue: false,
-                        ..BasicNackOptions::default()
-                    })
-                    .await;
-                continue;
-            }
-        };
-
-        let outcome = send_with_retry_and_audit(
-            &msg,
-            &egress,
-            &email_config_repo,
-            &audit_repo,
-            &user_repo,
-            &template_repo,
-            &tenant_repo,
-            &org_repo,
-            &notice_repo,
-        )
-        .await;
-
-        match outcome {
-            Ok(SendOutcome::Delivered) => {
-                if let Err(e) = delivery.acker.ack(BasicAckOptions::default()).await {
-                    error!(error = %e, delivery_tag = tag, "Failed to ack mail delivery");
+        tokio::select! {
+            () = &mut stop, if !stopped => {
+                stopped = true;
+                let _ = stop_tx.send(true);
+                if let Err(e) = channel
+                    .basic_cancel(TAG.into(), BasicCancelOptions::default())
+                    .await
+                {
+                    warn!(error = %e, "Failed to cancel the mail consumer");
                 }
             }
-            Ok(SendOutcome::RetryNeeded { .. }) => {
-                // Re-publish with incremented attempt_count for backoff.
-                let mut retry_msg = msg.clone();
-                retry_msg.attempt_count += 1;
-
-                // SECHRD-08 / D-05d: wait an in-process exponential backoff
-                // BEFORE republishing — no zero-delay hot-retry loop against
-                // a possibly-down SMTP relay.
-                let delay_secs = backoff_delay_secs(retry_msg.attempt_count);
-                info!(
-                    attempt = retry_msg.attempt_count,
-                    delay_secs, "Backing off before mail retry republish"
-                );
-                tokio::time::sleep(default_retry_delay(retry_msg.attempt_count)).await;
-
-                let queued = match seal_mail(&signer, &retry_msg) {
-                    Ok(payload) => republish_mail(&amqp, &publisher, &payload).await,
-                    Err(e) => Err(AmqpError::Publish(e.to_string())),
-                };
-                match queued {
-                    // Ack the original only now that the retry copy is queued.
-                    Ok(()) => {
-                        if let Err(e) = delivery.acker.ack(BasicAckOptions::default()).await {
-                            error!(error = %e, delivery_tag = tag, "Failed to ack original mail delivery");
+            next = consumer.next(), if consuming && !stopped => match next {
+                Some(Ok(delivery)) => {
+                    let tag = delivery.delivery_tag;
+                    // Verify and decode. A refused message → nack requeue:false
+                    // (dropped); the refusal is already audited.
+                    let opened = open_mail_delivery(
+                        &delivery.data,
+                        &gate,
+                        &worker.attempts.audit,
+                        chrono::Utc::now(),
+                        delivery.redelivered,
+                    )
+                    .await;
+                    let Some(msg) = opened else {
+                        warn!(delivery_tag = tag, "Mail message refused, nacking");
+                        nack(&delivery, false).await;
+                        continue;
+                    };
+                    let tenant = msg.tenant_id;
+                    let job = Box::new(Job { delivery, msg });
+                    if schedule.held(tenant) < MAIL_HELD_PER_TENANT {
+                        schedule.push(tenant, job);
+                    } else {
+                        schedule.hold(tenant);
+                        tasks.spawn(Arc::clone(&worker).defer(job));
+                    }
+                }
+                Some(Err(e)) => {
+                    // lapin reports a closed channel once and then nothing.
+                    // No delivery can be settled any more: the broker delivers
+                    // them again, so the tasks are dropped where they are.
+                    error!(error = %e, "Mail consumer channel is closed");
+                    break;
+                }
+                None => {
+                    // Cancelled by the broker (the queue was deleted). What
+                    // waits is queued again, what is under way finishes.
+                    consuming = false;
+                    // First, or a deferred mail would expire into nothing.
+                    worker.amqp.restore_queues(mail_queues()).await;
+                    for (_, job) in schedule.take_waiting(None) {
+                        tasks.spawn(Arc::clone(&worker).defer(job));
+                    }
+                }
+            },
+            Some(done) = tasks.join_next() => match done {
+                Ok(Done::Released(tenant)) => schedule.release(tenant),
+                Ok(Done::Sent { job, outcome }) => {
+                    let tenant = job.msg.tenant_id;
+                    schedule.sent(tenant);
+                    match outcome {
+                        Ok(SendOutcome::Delivered) => ack(&job.delivery).await,
+                        // The tenant holds it until the copy is queued.
+                        Ok(SendOutcome::RetryNeeded { .. }) => {
+                            tasks.spawn(Arc::clone(&worker).retry(job));
+                            continue;
+                        }
+                        // Audit event already written inside
+                        // send_with_retry_and_audit.
+                        Ok(SendOutcome::Exhausted) => nack(&job.delivery, false).await,
+                        Err(e) => {
+                            // Config/infra error (no email config, disabled,
+                            // etc.): re-delivery won't fix it.
+                            warn!(
+                                error = %e,
+                                delivery_tag = job.delivery.delivery_tag,
+                                mail_type = ?job.msg.mail_type,
+                                "Mail config/infra error — nacking without requeue"
+                            );
+                            nack(&job.delivery, false).await;
                         }
                     }
-                    // The original comes again, after the same backoff. If the
-                    // connection was lost before the confirm of a copy that is
-                    // queued, the mail is sent twice.
-                    Err(e) => {
-                        error!(error = %e, delivery_tag = tag, "Failed to re-publish mail retry");
-                        let _ = delivery
-                            .acker
-                            .nack(BasicNackOptions {
-                                requeue: true,
-                                ..BasicNackOptions::default()
-                            })
-                            .await;
+                    schedule.release(tenant);
+                }
+                // A panic in a send. Its delivery comes again after a restart.
+                Err(e) => {
+                    error!(error = %e, "A mail task failed");
+                    break;
+                }
+            },
+            _ = tick.tick(), if !stopped && schedule.has_waiting() => {
+                if let Some(before) = Instant::now().checked_sub(MAIL_MAX_WAIT) {
+                    for (_, job) in schedule.take_waiting(Some(before)) {
+                        tasks.spawn(Arc::clone(&worker).defer(job));
                     }
                 }
-            }
-            Ok(SendOutcome::Exhausted) => {
-                // Dropped by the broker: `AmqpManager::declare_queues`.
-                // Audit event already written inside send_with_retry_and_audit.
-                let _ = delivery
-                    .acker
-                    .nack(BasicNackOptions {
-                        requeue: false,
-                        ..BasicNackOptions::default()
-                    })
-                    .await;
-            }
-            Err(e) => {
-                // Config/infra error (no email config, disabled, etc.).
-                // Nack without requeueing — re-delivery won't fix a config error.
-                warn!(
-                    error = %e,
-                    delivery_tag = tag,
-                    mail_type = ?msg.mail_type,
-                    "Mail config/infra error — nacking without requeue"
-                );
-                let _ = delivery
-                    .acker
-                    .nack(BasicNackOptions {
-                        requeue: false,
-                        ..BasicNackOptions::default()
-                    })
-                    .await;
             }
         }
     }

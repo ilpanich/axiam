@@ -29,6 +29,7 @@
 //! [`PROVIDER_UNREACHABLE`], so a refused port and a silent one read the same.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axiam_core::error::AxiamError;
 use axiam_core::models::email::ProviderConfig;
@@ -127,6 +128,11 @@ impl EgressRefusal {
     }
 }
 
+/// The longest one SMTP exchange may take, name resolution to the server's last
+/// reply (V-01, T-582). `lettre` bounds only the TCP connect, and the server is
+/// one a tenant chose: without this, a silent one holds the sender for ever.
+pub const SMTP_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
+
 /// The deployment's outbound rule for email providers. Built once at
 /// composition from deployment configuration; tenants cannot change it.
 /// Cheap to clone.
@@ -135,6 +141,7 @@ pub struct EmailEgress {
     policy: Arc<AddressPolicy>,
     resolver: Arc<dyn Resolver>,
     allow_private_http: bool,
+    smtp_deadline: Duration,
 }
 
 impl Default for EmailEgress {
@@ -163,7 +170,22 @@ impl EmailEgress {
             policy: Arc::new(policy),
             resolver: Arc::new(SystemResolver),
             allow_private_http: false,
+            smtp_deadline: SMTP_EXCHANGE_DEADLINE,
         }
+    }
+
+    /// **Tests only.** A short [`SMTP_EXCHANGE_DEADLINE`], so that a test of a
+    /// stalled server need not wait a minute.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_smtp_deadline_for_tests(mut self, deadline: Duration) -> Self {
+        self.smtp_deadline = deadline;
+        self
+    }
+
+    /// The bound on one SMTP exchange.
+    pub(crate) fn smtp_deadline(&self) -> Duration {
+        self.smtp_deadline
     }
 
     /// Resolve SMTP host names with `resolver` (tests script answers).

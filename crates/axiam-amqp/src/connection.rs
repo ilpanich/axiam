@@ -196,6 +196,11 @@ pub mod queues {
     /// Stays empty: no exchange leads to it, on purpose. See
     /// [`AmqpManager::declare_queues`](super::AmqpManager::declare_queues).
     pub const MAIL_OUTBOUND_DLQ: &str = "axiam.mail.outbound.dlq";
+    /// Where mail waits that the consumer cannot take yet, because its tenant
+    /// already has enough in hand (V-01, T-582). No consumer: a message expires
+    /// after [`MAIL_DEFER_TTL_MS`](super::MAIL_DEFER_TTL_MS) and goes back to
+    /// [`MAIL_OUTBOUND`].
+    pub const MAIL_OUTBOUND_DEFERRED: &str = "axiam.mail.outbound.deferred";
     /// Primary webhook delivery queue (CORR-03/D-07).
     ///
     /// A terminal nack (requeue=false, attempts exhausted) dead-letters to
@@ -286,12 +291,37 @@ pub(crate) fn response_queue() -> Vec<QueueDeclaration> {
     vec![(queues::AUTHZ_RESPONSE.to_owned(), FieldTable::default())]
 }
 
-/// [`queues::MAIL_OUTBOUND`] and its dead-letter queue.
+/// How long a deferred mail stays on [`queues::MAIL_OUTBOUND_DEFERRED`].
+pub const MAIL_DEFER_TTL_MS: u32 = 5_000;
+
+/// The TTL, and the way back to the mail queue through the default exchange.
+fn mail_deferred_args() -> FieldTable {
+    let mut args = FieldTable::default();
+    args.insert(
+        "x-message-ttl".into(),
+        lapin::types::AMQPValue::LongUInt(MAIL_DEFER_TTL_MS),
+    );
+    args.insert(
+        "x-dead-letter-exchange".into(),
+        lapin::types::AMQPValue::LongString("".into()),
+    );
+    args.insert(
+        "x-dead-letter-routing-key".into(),
+        lapin::types::AMQPValue::LongString(queues::MAIL_OUTBOUND.into()),
+    );
+    args
+}
+
+/// [`queues::MAIL_OUTBOUND`], its dead-letter queue and its deferral queue.
 pub(crate) fn mail_queues() -> Vec<QueueDeclaration> {
     let dlq = queues::MAIL_OUTBOUND_DLQ;
     vec![
         (dlq.to_owned(), FieldTable::default()),
         (queues::MAIL_OUTBOUND.to_owned(), dead_letter_args(dlq)),
+        (
+            queues::MAIL_OUTBOUND_DEFERRED.to_owned(),
+            mail_deferred_args(),
+        ),
     ]
 }
 
@@ -533,6 +563,9 @@ impl AmqpManager {
             declare_durable(&self.channel, queue, dead_letter_args(dlq)).await?;
             info!(queue, "Declared queue (with dead-letter routing)");
         }
+        let deferred = queues::MAIL_OUTBOUND_DEFERRED;
+        declare_durable(&self.channel, deferred, mail_deferred_args()).await?;
+        info!(queue = deferred, "Declared queue (deferred mail)");
 
         // Not a condition for the start: releases before 1.9 did without.
         for dlq in [queues::AUDIT_EVENTS_DLQ, queues::AUTHZ_REQUEST_DLQ] {

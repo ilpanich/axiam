@@ -1941,6 +1941,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Compressed request bodies are refused.** A REST request whose `Content-Encoding` is not `identity` gets
   `415`. **Act** if a client, a SCIM provider or a gateway in front of AXIAM compresses request bodies:
   turn that off. Responses were not compressed before and are not now.
+- **Mail delivery.** The server declares one more queue at its start, `axiam.mail.outbound.deferred`. The
+  broker rights of [Securing the broker](#securing-the-broker-amqp-over-tls) (`^axiam\..*`) cover it. **Act**
+  if your account is narrower: it needs configure, write and read on the queue, or the server does not start.
+  The mail consumer now holds up to 256 unacknowledged messages, whatever `AXIAM__AMQP__PREFETCH_COUNT`
+  says, and one SMTP exchange is cut after 60 seconds
+  ([Delivery and time limits](../admin/email-delivery.md#delivery-and-time-limits)). Mail order was never
+  guaranteed and is less so now.
 
 ## Upgrading from 1.8.0 to 1.9.0
 
@@ -4514,6 +4521,7 @@ What is deleted decides what happens next:
 | Deleted queue | What happens |
 |---|---|
 | An outbound queue (`axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping`, their `.retry` and `.dlq`), `axiam.authz.response`, or a reactor's queue | Declared again when it is next needed: by the consumer within seconds of the deletion, or by the publisher or consumer at the next message. |
+| `axiam.mail.outbound.deferred` | Declared again by the mail consumer at the next message it defers. |
 | `axiam.mail.outbound` | The mail publisher declares it again. The mail consumer is cancelled, and the server stops as for any lost consumer; the restart brings it back. |
 | `axiam.authz.request`, `axiam.audit.events` | The server stops, and declares the queue when it starts again. |
 | `axiam.authz.request.dlq`, `axiam.audit.events.dlq`, or the exchange of either name | Declared when the server starts. Until then the broker drops refused messages. |

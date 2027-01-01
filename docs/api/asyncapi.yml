@@ -193,6 +193,23 @@ channels:
       message:
         $ref: '#/components/messages/OutboundMailMessage'
 
+  axiam.mail.outbound.deferred:
+    description: >-
+      Where mail waits that the worker cannot take yet, because its tenant has
+      enough in hand. Nothing consumes it: a message expires after 5 seconds
+      and goes back to `axiam.mail.outbound`.
+    bindings:
+      amqp:
+        is: queue
+        queue:
+          name: axiam.mail.outbound.deferred
+          durable: true
+          autoDelete: false
+    publish:
+      summary: AXIAM's mail worker defers an outbound mail job.
+      message:
+        $ref: '#/components/messages/OutboundMailMessage'
+
   axiam.mail.outbound.dlq:
     description: >-
       Declared, and named by `axiam.mail.outbound` as its dead-letter exchange,

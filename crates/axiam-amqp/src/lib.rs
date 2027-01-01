@@ -11,6 +11,7 @@ pub mod internal_envelope;
 pub mod mail_consumer;
 pub mod mail_inprocess;
 pub mod mail_publisher;
+mod mail_schedule;
 pub mod messages;
 pub mod notification_publisher;
 pub mod outbound;
@@ -30,7 +31,7 @@ pub use connection::AmqpManager;
 pub use connection::{exchanges, queues};
 pub use error::AmqpError;
 pub use internal_envelope::{InternalQueueGate, InternalSigner};
-pub use mail_consumer::start_mail_consumer;
+pub use mail_consumer::{start_mail_consumer, start_mail_consumer_until};
 pub use mail_inprocess::{
     InProcessMailPublisher, InProcessMailQueue, in_process_mail_channel,
     spawn_in_process_mail_worker, spawn_in_process_mail_worker_default,

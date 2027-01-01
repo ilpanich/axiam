@@ -35,7 +35,7 @@ use axiam_amqp::reactor::{
 use axiam_amqp::{
     AmqpManager, AmqpOutboundPublisher, CacheInvalidationPublisher, InternalQueueGate,
     InternalSigner, MailOutboundPublisher, OutboundDeliverers, OutboundRetryConfig, ReplyQueues,
-    run_cache_invalidation_consumer, start_mail_consumer,
+    run_cache_invalidation_consumer, start_mail_consumer, start_mail_consumer_until,
 };
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::decision_cache::{DecisionCache, DecisionCacheConfig};
@@ -301,6 +301,8 @@ async fn fresh_queues(amqp: &AmqpManager) {
         queues::AUTHZ_RESPONSE,
         queues::AUDIT_EVENTS,
         queues::AUDIT_EVENTS_DLQ,
+        // First, so that nothing comes back into the fresh mail queue.
+        queues::MAIL_OUTBOUND_DEFERRED,
         queues::MAIL_OUTBOUND,
     ] {
         delete(amqp, queue).await;
@@ -1653,4 +1655,311 @@ async fn the_decision_cache_is_trusted_again_after_its_binding_was_removed() {
     replica.trusted(PATIENCE * 2).await;
     assert!(!replica.has(&before), "an allow from before the gap");
     replica.hears_the_others(&others).await;
+}
+
+// ---------------------------------------------------------------------------
+// Mail: one tenant's provider holds its own mail only (V-01, T-582)
+// ---------------------------------------------------------------------------
+
+/// A mail consumer with the deadline of a deployment (60 s), whose SMTP and
+/// HTTP providers may be on loopback.
+fn loopback_egress() -> axiam_email::EmailEgress {
+    axiam_email::EmailEgress::new(
+        axiam_email::egress::AddressPolicy::new().admitting_loopback_for_tests(),
+    )
+    .allowing_private_http_for_tests()
+}
+
+fn loopback_mail_consumer(
+    amqp: &Arc<AmqpManager>,
+    channel: Channel,
+    db: &Surreal<Db>,
+) -> JoinHandle<()> {
+    tokio::spawn(start_mail_consumer(
+        Arc::clone(amqp),
+        channel,
+        gate(db),
+        InternalSigner::new(master_key()),
+        loopback_egress(),
+        email_config(db),
+        SurrealAuditLogRepository::new(db.clone()),
+        SurrealUserRepository::new(db.clone()),
+        SurrealEmailTemplateRepository::new(db.clone()),
+        SurrealTenantRepository::new(db.clone()),
+        SurrealOrganizationRepository::new(db.clone()),
+        SurrealAccountLockReportRepository::new(db.clone()),
+    ))
+}
+
+async fn org_with_provider(db: &Surreal<Db>, provider: ProviderConfig) -> Uuid {
+    let org_id = Uuid::new_v4();
+    email_config(db)
+        .set_org_config(
+            org_id,
+            SetOrgEmailConfig {
+                enabled: true,
+                from_name: "Tenant".into(),
+                from_email: "noreply@example.com".into(),
+                reply_to: None,
+                provider,
+            },
+        )
+        .await
+        .expect("email config");
+    org_id
+}
+
+fn http_provider(server: &MockServer) -> ProviderConfig {
+    ProviderConfig::SendGrid(ApiProviderConfig {
+        api_key: Uuid::new_v4().to_string(),
+        api_url: Some(format!("{}/v3/mail/send", server.uri())),
+    })
+}
+
+/// An SMTP server that accepts and says nothing; counts its connections.
+async fn silent_smtp() -> (ProviderConfig, Arc<AtomicU32>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let accepted = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            held.push(socket);
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let provider = ProviderConfig::Smtp(axiam_core::models::email::SmtpConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: "user".into(),
+        password: Uuid::new_v4().to_string(),
+        starttls: true,
+    });
+    (provider, accepted)
+}
+
+/// A notification mail of one tenant of `org_id` to `address`.
+fn notification(org_id: Uuid, tenant_id: Uuid, address: &str) -> OutboundMailMessage {
+    OutboundMailMessage {
+        mail_type: MailType::Notification,
+        org_id,
+        tenant_id,
+        to_address: address.into(),
+        ..mail()
+    }
+}
+
+async fn sent_to(server: &MockServer, address: &str) -> usize {
+    let requests = server.received_requests().await.unwrap_or_default();
+    requests
+        .iter()
+        .filter(|r| String::from_utf8_lossy(&r.body).contains(address))
+        .count()
+}
+
+/// Far more of tenant A's mail than a consumer holds is queued before tenant
+/// B's one.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_silent_smtp_server_holds_only_its_own_tenants_mail() {
+    let amqp = connect().await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let (silent, accepted) = silent_smtp().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&provider)
+        .await;
+    let org_a = org_with_provider(&db, silent).await;
+    let org_b = org_with_provider(&db, http_provider(&provider)).await;
+    let mails = mail_publisher(&amqp).await;
+    let (tenant_a, tenant_b) = (Uuid::new_v4(), Uuid::new_v4());
+    for n in 0..400 {
+        mails
+            .publish(notification(org_a, tenant_a, &format!("a{n}@example.com")))
+            .await
+            .expect("publish");
+    }
+    mails
+        .publish(notification(org_b, tenant_b, "b@example.com"))
+        .await
+        .expect("publish");
+
+    let channel = amqp.create_channel().await.expect("channel");
+    let consumer = loopback_mail_consumer(&amqp, channel, &db);
+    eventually("tenant B's mail is sent", async || {
+        sent_to(&provider, "b@example.com").await == 1
+    })
+    .await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "one send per tenant");
+    consumer.abort();
+}
+
+/// The wait before a retry (10 s) is not the consumer's.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_mail_waiting_for_its_retry_does_not_hold_the_next() {
+    let amqp = connect().await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let failing = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&failing)
+        .await;
+    let working = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&working)
+        .await;
+    let org_a = org_with_provider(&db, http_provider(&failing)).await;
+    let org_b = org_with_provider(&db, http_provider(&working)).await;
+    let mails = mail_publisher(&amqp).await;
+    mails
+        .publish(notification(org_a, Uuid::new_v4(), "a@example.com"))
+        .await
+        .expect("publish");
+    mails
+        .publish(notification(org_b, Uuid::new_v4(), "b@example.com"))
+        .await
+        .expect("publish");
+
+    let started = std::time::Instant::now();
+    let channel = amqp.create_channel().await.expect("channel");
+    let consumer = loopback_mail_consumer(&amqp, channel, &db);
+    eventually("tenant B's mail is sent", async || {
+        sent_to(&working, "b@example.com").await == 1
+    })
+    .await;
+    assert!(started.elapsed() < default_retry_delay(1));
+    // The retry still happens.
+    eventually("tenant A's retry is sent", async || {
+        sent_to(&failing, "a@example.com").await == 2
+    })
+    .await;
+    consumer.abort();
+}
+
+/// More of one tenant's mail than a consumer holds: the rest waits on the
+/// broker, and every mail is sent exactly once.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_burst_of_one_tenant_is_sent_completely_and_once() {
+    let amqp = connect().await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202).set_delay(Duration::from_millis(20)))
+        .mount(&provider)
+        .await;
+    let org_id = org_with_provider(&db, http_provider(&provider)).await;
+    let tenant_id = Uuid::new_v4();
+    let mails = mail_publisher(&amqp).await;
+    for n in 0..100 {
+        mails
+            .publish(notification(
+                org_id,
+                tenant_id,
+                &format!("n{n}@example.com"),
+            ))
+            .await
+            .expect("publish");
+    }
+    let channel = amqp.create_channel().await.expect("channel");
+    let consumer = loopback_mail_consumer(&amqp, channel, &db);
+    let started = std::time::Instant::now();
+    while provider.received_requests().await.unwrap_or_default().len() < 100 {
+        assert!(started.elapsed() < Duration::from_secs(60), "mail was lost");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Nothing comes a second time.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(
+        provider.received_requests().await.unwrap_or_default().len(),
+        100
+    );
+    for n in [0, 50, 99] {
+        assert_eq!(
+            sent_to(&provider, &format!("\"n{n}@example.com\"")).await,
+            1
+        );
+    }
+    consumer.abort();
+}
+
+/// A stop lets the send that runs finish; the rest stays on the queue.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_stopped_mail_consumer_finishes_its_send_and_loses_nothing() {
+    let amqp = connect().await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202).set_delay(Duration::from_secs(1)))
+        .mount(&provider)
+        .await;
+    let org_id = org_with_provider(&db, http_provider(&provider)).await;
+    let tenant_id = Uuid::new_v4();
+    let mails = mail_publisher(&amqp).await;
+    for n in 0..5 {
+        mails
+            .publish(notification(
+                org_id,
+                tenant_id,
+                &format!("s{n}@example.com"),
+            ))
+            .await
+            .expect("publish");
+    }
+
+    let channel = amqp.create_channel().await.expect("channel");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let consumer = tokio::spawn(start_mail_consumer_until(
+        async {
+            let _ = stopped.await;
+        },
+        Arc::clone(&amqp),
+        channel,
+        gate(&db),
+        InternalSigner::new(master_key()),
+        loopback_egress(),
+        email_config(&db),
+        SurrealAuditLogRepository::new(db.clone()),
+        SurrealUserRepository::new(db.clone()),
+        SurrealEmailTemplateRepository::new(db.clone()),
+        SurrealTenantRepository::new(db.clone()),
+        SurrealOrganizationRepository::new(db.clone()),
+        SurrealAccountLockReportRepository::new(db.clone()),
+    ));
+    eventually("the first send runs", async || {
+        !provider
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    })
+    .await;
+    stop.send(()).expect("the consumer listens");
+    tokio::time::timeout(PATIENCE, consumer)
+        .await
+        .expect("the consumer returns")
+        .expect("no panic");
+    // The dropped channel is closed, which returns the other four.
+    eventually("the rest is queued again", async || {
+        messages(&amqp, queues::MAIL_OUTBOUND).await == 4
+    })
+    .await;
+    assert_eq!(
+        provider.received_requests().await.unwrap_or_default().len(),
+        1
+    );
 }

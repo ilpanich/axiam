@@ -190,6 +190,26 @@ is.
 
 ---
 
+## Delivery and time limits
+
+One SMTP exchange, from resolving the host to the server's last reply, may take
+60 seconds; an HTTP provider's request, 10. A send that is cut counts as a failed
+attempt. A mail is attempted three times, with waits of 10 and 20 seconds. If the
+server had already taken a message whose exchange was cut, the retry delivers it
+a second time.
+
+Up to eight mails are sent at a time, and at most one per tenant, so a slow
+server delays its own tenant's mail only. The mail consumer holds at most 32
+mails of one tenant, each for at most a minute before its turn; the rest wait on
+`axiam.mail.outbound.deferred` and come back after 5 seconds. A mail that is
+still waiting there a day after it was queued is given up, with
+`email.delivery_failed` and `error_class` `backlog_expired`. Without a broker
+(minimal profile) at most 256 mails of one tenant wait; one beyond that is given
+up with `tenant_queue_full`.
+
+At a stop the server takes no further mail and waits briefly for the sends under
+way. A mail it did not finish is delivered again by the broker.
+
 ## Where a provider may be
 
 The provider's address is chosen by an organization or tenant administrator,

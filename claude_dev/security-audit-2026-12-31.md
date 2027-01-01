@@ -477,6 +477,11 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-16 — Give mail delivery a deadline
 
+> **EXECUTED** 2026-12-31 (T-582). One 60 s deadline in `SmtpProvider::send`; consumer and in-process worker run 8 sends, one per tenant, back-off outside the loop; new queue `axiam.mail.outbound.deferred`; the consumer stops in order at the teardown.
+> - **Failed before:** `smtp_deadline::a_server_that_stays_silent…` and `a_dripped_greeting…` (`send() still pending after 10 s`); `mail_inprocess_test::one_tenants_silent_server…` (B not attempted); `broker_failure_test::a_silent_smtp_server_holds_only…` (B not sent) and `a_mail_waiting_for_its_retry…` (B waited for A's back-off).
+> - **Not foreseen:** one send per tenant is not enough, as A's queued mail fills the prefetch window, hence the per-tenant hold (32 of 256) and the deferral queue. A delivery may wait at most 60 s, or the backlog would outlast the broker's acknowledgement timeout.
+> - **Residual:** eight tenants with silent servers fill every slot (bounded by the deadline); a send cut after DATA can arrive twice.
+
 **Origin:** V-01, P-4. **Where:** axiam. **Size:** M. **Model:** Sonnet (a timeout and a per-tenant limit).
 
 **Do:** Put one deadline around the whole SMTP exchange in `SmtpProvider::send`, so that the consumer, the in-process worker and the test route share it. Move the back-off out of the consumer loop and allow a few sends at a time, one per tenant. Do this even if the lead does not reproduce.

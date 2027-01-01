@@ -15,6 +15,10 @@
 //!   rendering, the retry count ([`MAX_RETRIES`]) and the PII-minimal
 //!   `email.delivery_failed` audit row (D-16) are identical by construction.
 //!
+//! Like the consumer, the worker runs a few sends at a time and at most one per
+//! tenant (V-01, T-582). A tenant may have [`MAIL_PENDING_PER_TENANT`] messages
+//! waiting; one beyond that is given up with an audit row.
+//!
 //! Where the AMQP consumer sleeps and republishes, the worker schedules a
 //! delayed re-dispatch (a spawned task that sleeps the same exponential
 //! backoff, bounded by [`MAIL_MAX_PENDING_RETRIES`]).
@@ -28,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Semaphore, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{error, info, warn};
 
 use axiam_core::error::{AxiamError, AxiamResult};
@@ -45,6 +49,7 @@ use axiam_email::EmailEgress;
 use crate::mail_consumer::{
     SendError, SendOutcome, default_retry_delay, send_with_retry_and_audit,
 };
+use crate::mail_schedule::Schedule;
 
 /// Messages the channel holds before a publish is refused.
 pub const MAIL_CHANNEL_CAPACITY: usize = 1_024;
@@ -55,6 +60,12 @@ pub const MAIL_MAX_PENDING_RETRIES: usize = 1_024;
 
 /// `error_class` of the audit row for a retry that found no free slot.
 pub const MAIL_RETRY_CAPACITY_CLASS: &str = "retry_capacity_exhausted";
+
+/// Messages of one tenant the worker holds, waiting or being sent.
+pub const MAIL_PENDING_PER_TENANT: usize = 256;
+
+/// `error_class` of the audit row for a message beyond that.
+pub const MAIL_TENANT_CAPACITY_CLASS: &str = "tenant_queue_full";
 
 /// `MailPublisher` over a bounded channel.
 #[derive(Clone)]
@@ -118,7 +129,7 @@ pub fn in_process_mail_channel_with_capacity(
 
 /// What the worker does with one message. A seam: production sends mail,
 /// tests script the outcomes.
-trait MailAttempt: Send + Sync + 'static {
+pub(crate) trait MailAttempt: Send + Sync + 'static {
     /// One attempt, the broker-free core shared with the AMQP consumer.
     fn attempt(
         &self,
@@ -134,15 +145,15 @@ trait MailAttempt: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send;
 }
 
-struct Repos<E, A, U, T, N, O, L> {
-    egress: EmailEgress,
-    email_config: E,
-    audit: A,
-    user: U,
-    template: T,
-    tenant: N,
-    org: O,
-    notices: L,
+pub(crate) struct Repos<E, A, U, T, N, O, L> {
+    pub(crate) egress: EmailEgress,
+    pub(crate) email_config: E,
+    pub(crate) audit: A,
+    pub(crate) user: U,
+    pub(crate) template: T,
+    pub(crate) tenant: N,
+    pub(crate) org: O,
+    pub(crate) notices: L,
 }
 
 impl<E, A, U, T, N, O, L> MailAttempt for Repos<E, A, U, T, N, O, L>
@@ -204,47 +215,89 @@ async fn run_mail_worker<M: MailAttempt>(
     max_pending_retries: usize,
 ) {
     let slots = Arc::new(Semaphore::new(max_pending_retries.max(1)));
+    let mut schedule: Schedule<OutboundMailMessage> = Schedule::new();
+    let mut sends = JoinSet::new();
     info!("Starting in-process mail worker");
-    while let Some(msg) = queue.rx.recv().await {
-        match attempts.attempt(&msg).await {
-            // Delivered; or retries exhausted, with the audit row already
-            // written inside `send_with_retry_and_audit`.
-            Ok(SendOutcome::Delivered) | Ok(SendOutcome::Exhausted) => {}
-            Ok(SendOutcome::RetryNeeded { .. }) => {
-                let mut retry = msg.clone();
-                retry.attempt_count += 1;
-                let delay = retry_delay(retry.attempt_count);
-                match Arc::clone(&slots).try_acquire_owned() {
-                    Ok(permit) => {
-                        info!(
-                            attempt = retry.attempt_count,
-                            delay_secs = delay.as_secs_f64(),
-                            "Backing off before in-process mail retry"
-                        );
-                        let tx = queue.redispatch.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(delay).await;
-                            if tx.send(retry).await.is_err() {
-                                warn!(
-                                    "in-process mail worker stopped; a pending retry was dropped"
-                                );
-                            }
-                            drop(permit);
-                        });
-                    }
-                    Err(_) => {
-                        error!("in-process mail retry capacity exhausted; giving up on a message");
-                        attempts.give_up(&msg, MAIL_RETRY_CAPACITY_CLASS).await;
-                    }
+    loop {
+        while let Some((_, msg)) = schedule.start() {
+            let attempts = Arc::clone(&attempts);
+            sends.spawn(async move {
+                let outcome = attempts.attempt(&msg).await;
+                (msg, outcome)
+            });
+        }
+
+        tokio::select! {
+            // Full, the channel fills and the publisher is refused.
+            next = queue.rx.recv(), if schedule.total_held() < MAIL_CHANNEL_CAPACITY => {
+                let Some(msg) = next else { break };
+                if schedule.held(msg.tenant_id) < MAIL_PENDING_PER_TENANT {
+                    schedule.push(msg.tenant_id, msg);
+                } else {
+                    error!(
+                        tenant_id = %msg.tenant_id,
+                        "too much mail of one tenant is waiting; giving up on a message"
+                    );
+                    attempts.give_up(&msg, MAIL_TENANT_CAPACITY_CLASS).await;
                 }
             }
-            // Config/infra error (no email config, disabled, ...): a retry
-            // will not fix it. The AMQP consumer nacks without requeue.
-            Err(e) => warn!(
-                error = %e,
-                mail_type = ?msg.mail_type,
-                "Mail config/infra error - dropping without retry"
-            ),
+            Some(sent) = sends.join_next() => {
+                // A panic in a send ends the worker, as it did before.
+                let (msg, outcome) = match sent {
+                    Ok(sent) => sent,
+                    Err(e) => {
+                        error!(error = %e, "A mail task failed");
+                        break;
+                    }
+                };
+                schedule.sent(msg.tenant_id);
+                schedule.release(msg.tenant_id);
+                match outcome {
+                    // Delivered; or retries exhausted, with the audit row already
+                    // written inside `send_with_retry_and_audit`.
+                    Ok(SendOutcome::Delivered) | Ok(SendOutcome::Exhausted) => {}
+                    Ok(SendOutcome::RetryNeeded { .. }) => {
+                        let mut retry = msg.clone();
+                        retry.attempt_count += 1;
+                        let delay = retry_delay(retry.attempt_count);
+                        match Arc::clone(&slots).try_acquire_owned() {
+                            Ok(permit) => {
+                                info!(
+                                    attempt = retry.attempt_count,
+                                    delay_secs = delay.as_secs_f64(),
+                                    "Backing off before in-process mail retry"
+                                );
+                                let tx = queue.redispatch.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(delay).await;
+                                    if tx.send(retry).await.is_err() {
+                                        warn!(
+                                            "in-process mail worker stopped; a pending retry was \
+                                             dropped"
+                                        );
+                                    }
+                                    drop(permit);
+                                });
+                            }
+                            Err(_) => {
+                                error!(
+                                    "in-process mail retry capacity exhausted; giving up on a \
+                                     message"
+                                );
+                                attempts.give_up(&msg, MAIL_RETRY_CAPACITY_CLASS).await;
+                            }
+                        }
+                    }
+                    // Config/infra error (no email config, disabled, ...): a
+                    // retry will not fix it. The AMQP consumer nacks without
+                    // requeue.
+                    Err(e) => warn!(
+                        error = %e,
+                        mail_type = ?msg.mail_type,
+                        "Mail config/infra error - dropping without retry"
+                    ),
+                }
+            }
         }
     }
     warn!("In-process mail worker stopped");
@@ -504,5 +557,55 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("EMAIL_ENCRYPTION_KEY"), "{err}");
+    }
+
+    /// Holds every attempt open and records who is being attempted.
+    #[derive(Default)]
+    struct Stuck {
+        attempted: Mutex<Vec<uuid::Uuid>>,
+        given_up: Mutex<Vec<&'static str>>,
+    }
+    impl MailAttempt for Stuck {
+        fn attempt(
+            &self,
+            msg: &OutboundMailMessage,
+        ) -> impl Future<Output = Result<SendOutcome, SendError>> + Send {
+            self.attempted.lock().unwrap().push(msg.tenant_id);
+            std::future::pending()
+        }
+        fn give_up(
+            &self,
+            _msg: &OutboundMailMessage,
+            error_class: &'static str,
+        ) -> impl Future<Output = ()> + Send {
+            self.given_up.lock().unwrap().push(error_class);
+            async {}
+        }
+    }
+
+    #[tokio::test]
+    async fn one_tenant_has_one_send_and_a_bounded_backlog() {
+        let (publisher, queue) = in_process_mail_channel();
+        let attempts = Arc::new(Stuck::default());
+        tokio::spawn(run_mail_worker(queue, attempts.clone(), fast(), 8));
+
+        let a = msg(0);
+        for _ in 0..=MAIL_PENDING_PER_TENANT {
+            publisher.publish(a.clone()).await.unwrap();
+        }
+        let b = msg(0);
+        publisher.publish(b.clone()).await.unwrap();
+        wait_for("b's attempt", || {
+            attempts.attempted.lock().unwrap().len() == 2
+        })
+        .await;
+        assert_eq!(
+            *attempts.attempted.lock().unwrap(),
+            [a.tenant_id, b.tenant_id]
+        );
+        assert_eq!(
+            *attempts.given_up.lock().unwrap(),
+            [MAIL_TENANT_CAPACITY_CLASS]
+        );
     }
 }

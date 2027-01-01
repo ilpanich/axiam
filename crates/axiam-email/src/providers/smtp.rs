@@ -8,7 +8,8 @@ use axiam_core::models::email::SmtpConfig;
 use lettre::message::{Mailbox, MessageBuilder};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::transport::smtp::response::Response;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::egress::{EmailEgress, PROVIDER_UNREACHABLE};
 use crate::message::EmailMessage;
@@ -73,6 +74,31 @@ impl SmtpProvider {
                 .build(),
         )
     }
+
+    /// One exchange with the server, from resolving its name to its last reply.
+    async fn deliver(&self, email: Message) -> AxiamResult<Response> {
+        let transport = self.pinned_transport().await?;
+        transport.send(email).await.map_err(|e| {
+            if e.is_permanent() || e.is_transient() {
+                // The server's own answer to a command (a rejected sender,
+                // failed authentication): it reached a vetted SMTP server.
+                AxiamError::EmailDelivery(format!("SMTP send failed: {e}"))
+            } else {
+                // Refused, reset, timed out or a failed handshake: one answer,
+                // so the failure is no port scanner (#529).
+                tracing::warn!(
+                    target: "axiam::email",
+                    error = %e,
+                    "the SMTP server could not be reached"
+                );
+                unreachable_error()
+            }
+        })
+    }
+}
+
+fn unreachable_error() -> AxiamError {
+    AxiamError::EmailDelivery(format!("smtp: {PROVIDER_UNREACHABLE}"))
 }
 
 impl EmailProvider for SmtpProvider {
@@ -139,23 +165,20 @@ impl EmailProvider for SmtpProvider {
                 (None, None) => return Err(AxiamError::EmailDelivery("email has no body".into())),
             };
 
-            let transport = self.pinned_transport().await?;
-            let response = transport.send(email).await.map_err(|e| {
-                if e.is_permanent() || e.is_transient() {
-                    // The server's own answer to a command (a rejected sender,
-                    // failed authentication): it reached a vetted SMTP server.
-                    AxiamError::EmailDelivery(format!("SMTP send failed: {e}"))
-                } else {
-                    // Refused, reset, timed out or a failed handshake: one
-                    // answer, so the failure is no port scanner (#529).
+            // One bound over the whole exchange (V-01, T-582): resolving,
+            // connecting, TLS and every reply. A send cut after the server
+            // took the message is retried, so it can arrive twice.
+            let deadline = self.egress.smtp_deadline();
+            let response = tokio::time::timeout(deadline, self.deliver(email))
+                .await
+                .unwrap_or_else(|_| {
                     tracing::warn!(
                         target: "axiam::email",
-                        error = %e,
-                        "the SMTP server could not be reached"
+                        deadline_secs = deadline.as_secs_f64(),
+                        "the SMTP exchange timed out"
                     );
-                    AxiamError::EmailDelivery(format!("smtp: {PROVIDER_UNREACHABLE}"))
-                }
-            })?;
+                    Err(unreachable_error())
+                })?;
 
             Ok(SendResult {
                 message_id: response.message().next().map(str::to_string),
